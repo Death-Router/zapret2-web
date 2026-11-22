@@ -1,0 +1,1159 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>zapret2 · управление</title>
+<style>
+  :root {
+    --bg: #0a0e13;
+    --panel: #101821;
+    --panel-2: #0c131b;
+    --border: #1d2a38;
+    --text: #e6edf3;
+    --muted: #8b9bb0;
+    --green: #3fb950;
+    --red: #f85149;
+    --amber: #d29922;
+    --blue: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    color: var(--text);
+    background:
+      radial-gradient(1100px 600px at 10% -10%, rgba(88,166,255,.12), transparent 60%),
+      radial-gradient(900px 500px at 110% 0%, rgba(63,185,80,.08), transparent 55%),
+      var(--bg);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+  }
+  .card {
+    width: 100%;
+    max-width: 900px;
+    background: linear-gradient(180deg, rgba(255,255,255,.02), transparent 40%), var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 26px 26px 18px;
+    box-shadow: 0 24px 80px rgba(0,0,0,.45);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 46px; height: 46px; border-radius: 12px;
+    display: grid; place-items: center;
+    font-weight: 800; letter-spacing: .5px;
+    color: #041018;
+    background: linear-gradient(135deg, #7ee787, #58a6ff);
+    box-shadow: 0 8px 24px rgba(88,166,255,.25);
+  }
+  h1 { margin: 0; font-size: 20px; letter-spacing: .2px; }
+  .subtitle { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 14px; border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    font-size: 13px; font-weight: 600; color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .badge.active { color: var(--green); border-color: rgba(63,185,80,.35); background: rgba(63,185,80,.08); }
+  .badge.active .dot { background: var(--green); animation: pulse 2s infinite; }
+  .badge.inactive { color: var(--muted); }
+  .badge.failed { color: var(--red); border-color: rgba(248,81,73,.35); background: rgba(248,81,73,.08); }
+  .badge.failed .dot { background: var(--red); }
+  .badge.activating, .badge.deactivating {
+    color: var(--amber); border-color: rgba(210,153,34,.35); background: rgba(210,153,34,.08);
+  }
+  .badge.activating .dot, .badge.deactivating .dot { background: var(--amber); animation: pulse 1s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(63,185,80,.55); }
+    70% { box-shadow: 0 0 0 8px rgba(63,185,80,0); }
+    100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); }
+  }
+
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin: 20px 0 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    appearance: none;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color .15s ease, border-color .15s ease;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--text); border-bottom-color: var(--blue); }
+  .panel { display: none; padding-top: 4px; }
+  .panel.active { display: block; }
+
+  .meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px;
+    margin: 20px 0;
+  }
+  .meta > div {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    min-width: 0;
+  }
+  .meta span {
+    display: block; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .8px; color: var(--muted); margin-bottom: 4px;
+  }
+  .meta b {
+    font-size: 13px; font-weight: 600; display: block;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .btn {
+    appearance: none; cursor: pointer;
+    padding: 12px 16px; border-radius: 12px;
+    font-size: 14px; font-weight: 650; letter-spacing: .2px;
+    color: var(--text);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    transition: transform .08s ease, background .15s ease, border-color .15s ease, opacity .15s ease;
+  }
+  .btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .btn:active:not(:disabled) { transform: translateY(0); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.small { padding: 8px 12px; font-size: 12.5px; border-radius: 10px; }
+  .btn.start:hover:not(:disabled) { border-color: rgba(63,185,80,.6); background: rgba(63,185,80,.12); }
+  .btn.stop:hover:not(:disabled) { border-color: rgba(248,81,73,.6); background: rgba(248,81,73,.12); }
+  .btn.restart:hover:not(:disabled) { border-color: rgba(210,153,34,.6); background: rgba(210,153,34,.12); }
+
+  .log {
+    margin-top: 20px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+    overflow: hidden;
+  }
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .8px;
+  }
+  .link {
+    background: none; border: 0; color: var(--muted); cursor: pointer;
+    font-size: 12px; text-transform: none; letter-spacing: 0;
+  }
+  .link:hover { color: var(--text); }
+  .log-body {
+    padding: 10px 14px;
+    max-height: 190px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+  }
+  .log-empty { color: var(--muted); }
+  .log-line { display: flex; gap: 10px; padding: 3px 0; }
+  .log-line .time { color: var(--muted); flex: none; }
+  .log-line.ok .msg { color: var(--green); }
+  .log-line.err .msg { color: var(--red); }
+  .log-line.pending .msg { color: var(--amber); }
+
+  .toolbar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin: 12px 0;
+  }
+  .field {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--muted); font-size: 12px;
+  }
+  .field select {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .check {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--muted); font-size: 12px;
+  }
+  .hint { color: var(--muted); font-size: 12px; }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .service-log {
+    margin: 0;
+    height: 340px;
+    overflow: auto;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .editor {
+    width: 100%;
+    height: 430px;
+    resize: vertical;
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+    tab-size: 2;
+  }
+  .editor:disabled { opacity: .6; }
+
+  .system {
+    margin-top: 20px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+  .system-row {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .system-row b { font-weight: 600; }
+
+  .raw-block {
+    margin-top: 12px;
+    padding: 0 14px 4px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(255,255,255,.01);
+  }
+  .raw-block > summary {
+    cursor: pointer;
+    padding: 12px 0;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .raw-block[open] > summary { color: var(--text); }
+
+  .modal {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(2,6,10,.72);
+    backdrop-filter: blur(3px);
+  }
+  .modal.hidden { display: none; }
+  .modal-card {
+    width: 100%;
+    max-width: 860px;
+    max-height: 92vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    box-shadow: 0 30px 100px rgba(0,0,0,.6);
+    overflow: hidden;
+  }
+  .modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 20px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-head h2 { margin: 0; font-size: 17px; }
+  .modal-head .subtitle { margin-top: 3px; }
+  .icon-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .icon-btn:hover { color: var(--text); border-color: var(--muted); }
+  .modal-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .modal-tab {
+    appearance: none;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    padding: 10px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .modal-tab:hover { color: var(--text); }
+  .modal-tab.active { color: var(--text); border-bottom-color: var(--blue); }
+  .modal-body { padding: 6px 20px 16px; overflow-y: auto; }
+  .param { padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,.045); }
+  .param:last-child { border-bottom: 0; }
+  .param-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .param-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .param-label { font-size: 13.5px; font-weight: 600; }
+  .param-name {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .param-control { margin-top: 8px; }
+  .param-control input[type="text"],
+  .param-control input[type="number"],
+  .param-control select,
+  .param-control textarea {
+    width: 100%;
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 10px;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  .param-control input:focus,
+  .param-control select:focus,
+  .param-control textarea:focus {
+    outline: none;
+    border-color: var(--blue);
+  }
+  .param-control input:disabled,
+  .param-control select:disabled,
+  .param-control textarea:disabled { opacity: .45; }
+  .param-textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+    font-size: 12px !important;
+    min-height: 280px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+  .param-input-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+    font-size: 12px !important;
+  }
+  .param-hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .param-doc { margin-top: 6px; color: #6f8095; font-size: 11.5px; }
+  .param-doc summary { cursor: pointer; color: var(--muted); }
+  .param-doc div {
+    white-space: pre-wrap;
+    margin-top: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    line-height: 1.4;
+  }
+  .switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+  }
+  .modal-foot .hint { margin-right: auto; }
+  .modal-foot a.hint { text-decoration: none; }
+  .modal-foot a.hint:hover { color: var(--text); }
+
+  footer { margin-top: 18px; text-align: center; color: var(--muted); font-size: 11.5px; }
+  @media (max-width: 560px) {
+    .card { padding: 20px 16px 14px; }
+    .service-log { height: 260px; }
+    .editor { height: 320px; }
+  }
+</style>
+</head>
+<body>
+<main class="card">
+  <header>
+    <div class="brand">
+      <div class="logo">Z2</div>
+      <div>
+        <h1>zapret2</h1>
+        <p class="subtitle" id="service-name">systemd-сервис</p>
+      </div>
+    </div>
+    <div class="badge" id="state-badge">
+      <span class="dot"></span>
+      <span id="state-text">загрузка…</span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-panel="control">Управление</button>
+    <button class="tab" data-panel="logs">Логи</button>
+    <button class="tab" data-panel="config">Конфиг</button>
+  </nav>
+
+  <section class="panel active" id="panel-control">
+    <section class="meta">
+      <div><span>Подсостояние</span><b id="sub-state">—</b></div>
+      <div><span>Автозапуск</span><b id="unit-file">—</b></div>
+      <div><span>Активен с</span><b id="active-since">—</b></div>
+      <div><span>Режим</span><b id="mode">—</b></div>
+    </section>
+
+    <section class="actions">
+      <button class="btn start" id="btn-start">▶ Запустить</button>
+      <button class="btn stop" id="btn-stop">■ Остановить</button>
+      <button class="btn restart" id="btn-restart">⟳ Перезапустить</button>
+    </section>
+
+    <section class="log">
+      <div class="log-head">
+        <span>Журнал действий</span>
+        <button class="link" id="btn-clear">очистить</button>
+      </div>
+      <div class="log-body" id="log"><div class="log-empty">пока пусто</div></div>
+    </section>
+
+    <section class="system">
+      <div class="system-row">
+        <span class="hint">Версия zapret2:</span>
+        <b id="version">—</b>
+        <button class="btn small" id="btn-update-check">Проверить обновления</button>
+        <button class="btn small restart" id="btn-update" hidden>Обновить</button>
+      </div>
+      <div class="hint" id="update-info" style="margin-top:8px"></div>
+    </section>
+  </section>
+
+  <section class="panel" id="panel-logs">
+    <div class="toolbar">
+      <label class="field">Строк
+        <select id="log-lines">
+          <option value="100">100</option>
+          <option value="300" selected>300</option>
+          <option value="1000">1000</option>
+          <option value="2000">2000</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="log-auto" checked /> автообновление</label>
+      <button class="btn small" id="btn-log-refresh">Обновить</button>
+      <span class="hint" id="log-status"></span>
+    </div>
+    <pre class="service-log" id="service-log">загрузка…</pre>
+    <p class="hint">Источник: <span class="mono">journalctl -u zapret2</span>. Прокрутка вниз — свежие записи.</p>
+  </section>
+
+  <section class="panel" id="panel-config">
+    <div class="toolbar">
+      <button class="btn start" id="btn-open-schema">⚙ Графический редактор</button>
+      <span class="hint">Все параметры по группам, с подсказками и описаниями из config.default</span>
+    </div>
+
+    <details class="raw-block">
+      <summary>Raw-редактор (для продвинутых)</summary>
+      <div class="toolbar">
+        <span class="mono" id="config-path">/opt/zapret2/config</span>
+        <span class="hint" id="config-meta"></span>
+      </div>
+      <textarea class="editor" id="config-text" spellcheck="false" disabled>загрузка…</textarea>
+      <div class="toolbar">
+        <button class="btn start" id="btn-config-save" disabled>Сохранить</button>
+        <button class="btn restart" id="btn-config-save-restart" disabled>Сохранить и перезапустить</button>
+        <button class="btn" id="btn-config-reload">Отменить</button>
+        <span class="hint" id="config-status"></span>
+      </div>
+      <p class="hint">
+        Перед сохранением создаётся резервная копия <span class="mono">config.bak.…</span>
+        и проверяется синтаксис через <span class="mono">sh -n</span>.
+      </p>
+    </details>
+  </section>
+
+  <footer>zapret2 web control · v0.3.0</footer>
+</main>
+
+<div class="modal hidden" id="schema-modal" role="dialog" aria-modal="true" aria-labelledby="schema-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <h2 id="schema-title">Параметры конфига</h2>
+        <p class="subtitle mono" id="schema-path">/opt/zapret2/config</p>
+      </div>
+      <button class="icon-btn" id="btn-schema-close" title="Закрыть">✕</button>
+    </div>
+    <nav class="modal-tabs" id="schema-tabs"></nav>
+    <div class="modal-body" id="schema-body">загрузка…</div>
+    <div class="modal-foot">
+      <span class="hint" id="schema-status"></span>
+      <a class="hint" id="schema-source" href="https://github.com/bol-van/zapret2/blob/master/config.default" target="_blank" rel="noopener">описания в репозитории</a>
+      <button class="btn small" id="btn-schema-reset">Сбросить</button>
+      <button class="btn small start" id="btn-schema-save" disabled>Сохранить</button>
+      <button class="btn small restart" id="btn-schema-save-restart" disabled>Сохранить и перезапустить</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const STATE_LABELS = {
+    active: "работает",
+    inactive: "остановлен",
+    failed: "ошибка",
+    activating: "запускается",
+    deactivating: "останавливается",
+    unknown: "неизвестно",
+  };
+  const SUB_LABELS = {
+    running: "работает",
+    dead: "остановлен",
+    exited: "завершён",
+    failed: "ошибка",
+    "start-pre": "подготовка",
+    "start-post": "запуск",
+    stop: "остановка",
+    "stop-sigterm": "остановка",
+    "auto-restart": "перезапуск",
+  };
+  const UNIT_LABELS = {
+    enabled: "включён",
+    disabled: "отключён",
+    static: "статический",
+    masked: "замаскирован",
+    generated: "сгенерирован",
+    indirect: "косвенный",
+  };
+
+  let busy = false;
+  let lastState = null;
+  let logsTimer = null;
+  let logsLoading = false;
+  let configLoaded = false;
+  let loadedContent = "";
+  let versionData = {};
+
+  function log(message, kind = "info") {
+    const box = $("log");
+    const empty = box.querySelector(".log-empty");
+    if (empty) empty.remove();
+    const line = document.createElement("div");
+    line.className = "log-line " + kind;
+    const time = document.createElement("span");
+    time.className = "time";
+    time.textContent = new Date().toLocaleTimeString("ru-RU");
+    const msg = document.createElement("span");
+    msg.className = "msg";
+    msg.textContent = message;
+    line.append(time, msg);
+    box.prepend(line);
+    while (box.children.length > 60) box.lastElementChild.remove();
+  }
+
+  function fmtSince(raw) {
+    if (!raw) return "—";
+    const match = raw.match(/(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+    return match ? `${match[1]} ${match[2]}` : raw;
+  }
+
+  function fmtMtime(raw) {
+    return raw ? raw.replace("T", " ") : "";
+  }
+
+  function applyButtons(state) {
+    $("btn-start").disabled = busy || state === "active" || state === "activating";
+    $("btn-stop").disabled = busy || state === "inactive" || state === "unknown";
+    $("btn-restart").disabled = busy;
+  }
+
+  function renderStatus(status) {
+    const state = status.state || "unknown";
+    lastState = state;
+    $("service-name").textContent = status.service
+      ? status.service + " · systemd"
+      : "systemd-сервис";
+    $("state-badge").className = "badge " + state;
+    $("state-text").textContent = STATE_LABELS[state] || state;
+    $("sub-state").textContent = SUB_LABELS[status.sub_state] || status.sub_state || "—";
+    $("unit-file").textContent = UNIT_LABELS[status.unit_file_state] || status.unit_file_state || "—";
+    $("active-since").textContent = fmtSince(status.active_since);
+    $("active-since").title = status.active_since || "";
+    $("mode").textContent = status.mode || "—";
+    applyButtons(state);
+  }
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, { cache: "no-store", ...options });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+    return data;
+  }
+
+  async function refresh() {
+    if (busy) return;
+    try {
+      renderStatus(await api("/api/status"));
+    } catch (error) {
+      // Следующая попытка через несколько секунд.
+    }
+  }
+
+  async function act(action, label) {
+    if (busy) return;
+    if (action !== "start" && !confirm(label + " сервис zapret2?")) return;
+    busy = true;
+    applyButtons(lastState);
+    log(label + "…", "pending");
+    try {
+      const status = await api("/api/service/" + action, { method: "POST" });
+      renderStatus(status);
+      log(label + ": " + (STATE_LABELS[status.state] || status.state), "ok");
+    } catch (error) {
+      log(label + ": ошибка — " + error.message, "err");
+    } finally {
+      busy = false;
+      applyButtons(lastState);
+      refresh();
+    }
+  }
+
+  // --- вкладки ---------------------------------------------------------
+
+  function activeTab() {
+    const tab = document.querySelector(".tab.active");
+    return tab ? tab.dataset.panel : "control";
+  }
+
+  function updateLogTimer() {
+    const enabled = activeTab() === "logs" && $("log-auto").checked;
+    if (logsTimer) {
+      clearInterval(logsTimer);
+      logsTimer = null;
+    }
+    if (enabled) logsTimer = setInterval(loadLogs, 5000);
+  }
+
+  function showTab(name) {
+    document.querySelectorAll(".tab").forEach((tab) => {
+      tab.classList.toggle("active", tab.dataset.panel === name);
+    });
+    document.querySelectorAll(".panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === "panel-" + name);
+    });
+    if (name === "logs") loadLogs();
+    if (name === "config" && !configLoaded) loadConfig();
+    updateLogTimer();
+  }
+
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.addEventListener("click", () => showTab(tab.dataset.panel));
+  });
+
+  // --- логи ------------------------------------------------------------
+
+  async function loadLogs() {
+    if (logsLoading) return;
+    logsLoading = true;
+    $("log-status").textContent = "обновление…";
+    try {
+      const data = await api("/api/logs?lines=" + encodeURIComponent($("log-lines").value));
+      $("service-log").textContent = data.lines.length ? data.lines.join("\n") : "(пусто)";
+      $("service-log").scrollTop = $("service-log").scrollHeight;
+      $("log-status").textContent =
+        "обновлено " + new Date().toLocaleTimeString("ru-RU");
+    } catch (error) {
+      $("log-status").textContent = "ошибка: " + error.message;
+    } finally {
+      logsLoading = false;
+    }
+  }
+
+  $("btn-log-refresh").addEventListener("click", loadLogs);
+  $("log-lines").addEventListener("change", loadLogs);
+  $("log-auto").addEventListener("change", updateLogTimer);
+
+  // --- конфиг ----------------------------------------------------------
+
+  function setConfigDirty() {
+    const dirty = configLoaded && $("config-text").value !== loadedContent;
+    $("btn-config-save").disabled = busy || !dirty;
+    $("btn-config-save-restart").disabled = busy || !dirty;
+  }
+
+  async function loadConfig() {
+    $("config-status").textContent = "загрузка…";
+    try {
+      const data = await api("/api/config");
+      loadedContent = data.content;
+      configLoaded = true;
+      $("config-text").value = data.content;
+      $("config-text").disabled = false;
+      $("config-path").textContent = data.path;
+      $("config-meta").textContent = data.size + " Б · изменён " + fmtMtime(data.mtime);
+      $("config-status").textContent = "";
+      setConfigDirty();
+    } catch (error) {
+      $("config-status").textContent = "ошибка: " + error.message;
+    }
+  }
+
+  async function saveConfig(restart) {
+    if (busy || !configLoaded) return;
+    busy = true;
+    setConfigDirty();
+    applyButtons(lastState);
+    $("config-status").textContent = "сохранение…";
+    try {
+      const data = await api("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: $("config-text").value }),
+      });
+      loadedContent = data.content;
+      $("config-meta").textContent = data.size + " Б · изменён " + fmtMtime(data.mtime);
+      $("config-status").textContent = "сохранено, бэкап создан";
+      log("Конфиг сохранён", "ok");
+      if (restart) {
+        $("config-status").textContent = "перезапуск…";
+        const status = await api("/api/service/restart", { method: "POST" });
+        renderStatus(status);
+        $("config-status").textContent = "сохранено и перезапущено";
+        log("Сервис перезапущен с новым конфигом", "ok");
+      }
+    } catch (error) {
+      $("config-status").textContent = "ошибка: " + error.message;
+      log("Конфиг: " + error.message, "err");
+    } finally {
+      busy = false;
+      setConfigDirty();
+      applyButtons(lastState);
+    }
+  }
+
+  $("config-text").addEventListener("input", setConfigDirty);
+  $("btn-config-save").addEventListener("click", () => saveConfig(false));
+  $("btn-config-save-restart").addEventListener("click", () => saveConfig(true));
+  $("btn-config-reload").addEventListener("click", loadConfig);
+
+  // --- графический редактор параметров ---------------------------------
+
+  let schemaData = null;
+  let schemaDraft = new Map();
+  let schemaGroup = null;
+
+  function schemaEnabled(param) {
+    return param.required ? true : param.active;
+  }
+
+  function changesFromDraft() {
+    const updates = {};
+    if (!schemaData) return updates;
+    for (const param of schemaData.params) {
+      const draft = schemaDraft.get(param.name);
+      if (!draft) continue;
+      if (draft.value !== param.value || draft.enabled !== schemaEnabled(param)) {
+        updates[param.name] = { value: draft.value, enabled: draft.enabled };
+      }
+    }
+    return updates;
+  }
+
+  function updateSchemaStatus(extra) {
+    const count = Object.keys(changesFromDraft()).length;
+    $("schema-status").textContent =
+      extra || (count ? "изменено параметров: " + count : "изменений нет");
+    $("btn-schema-save").disabled = count === 0;
+    $("btn-schema-save-restart").disabled = count === 0;
+  }
+
+  function schemaGroups() {
+    if (!schemaData) return [];
+    return schemaData.groups.filter((group) =>
+      schemaData.params.some((param) => param.group === group.id)
+    );
+  }
+
+  function renderSchemaTabs() {
+    const tabs = $("schema-tabs");
+    tabs.innerHTML = "";
+    for (const group of schemaGroups()) {
+      const button = document.createElement("button");
+      button.className = "modal-tab" + (group.id === schemaGroup ? " active" : "");
+      button.textContent = group.title;
+      button.addEventListener("click", () => {
+        schemaGroup = group.id;
+        renderSchemaTabs();
+        renderSchemaBody();
+      });
+      tabs.append(button);
+    }
+  }
+
+  function makeOption(select, value, label) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  }
+
+  function renderSchemaParam(param) {
+    const draft = schemaDraft.get(param.name);
+    if (!draft) return document.createElement("div");
+
+    const wrap = document.createElement("div");
+    wrap.className = "param";
+
+    const head = document.createElement("div");
+    head.className = "param-head";
+
+    const title = document.createElement("div");
+    title.className = "param-title";
+    const label = document.createElement("span");
+    label.className = "param-label";
+    label.textContent = param.label;
+    const name = document.createElement("span");
+    name.className = "param-name";
+    name.textContent = param.name;
+    title.append(label, name);
+    head.append(title);
+
+    const controlWrap = document.createElement("div");
+    controlWrap.className = "param-control";
+    let control;
+
+    if (param.type === "bool") {
+      control = document.createElement("select");
+      makeOption(control, "1", "включено");
+      makeOption(control, "0", "выключено");
+      control.value = draft.value === "1" ? "1" : "0";
+    } else if (param.type === "enum") {
+      control = document.createElement("select");
+      for (const option of param.options || []) {
+        makeOption(control, option, option === "" ? "(пусто)" : option);
+      }
+      control.value = draft.value;
+      if (control.value !== draft.value) {
+        makeOption(control, draft.value, draft.value);
+        control.value = draft.value;
+      }
+    } else if (param.type === "int") {
+      control = document.createElement("input");
+      control.type = "number";
+      if (param.min != null) control.min = String(param.min);
+      if (param.max != null) control.max = String(param.max);
+      control.value = draft.value;
+    } else if (param.type === "textarea") {
+      control = document.createElement("textarea");
+      control.className = "param-textarea";
+      control.spellcheck = false;
+      control.value = draft.value;
+    } else {
+      control = document.createElement("input");
+      control.type = "text";
+      control.value = draft.value;
+      if (param.type === "ports") control.placeholder = "80,443,8000-8100";
+      if (param.type === "hex") control.placeholder = "0x40000000";
+      if (param.type === "raw") control.className = "param-input-mono";
+    }
+
+    control.disabled = !draft.enabled;
+    control.id = "param-" + param.name;
+    control.setAttribute("aria-label", param.label + " (" + param.name + ")");
+    const onEdit = () => {
+      draft.value = control.value;
+      updateSchemaStatus();
+    };
+    control.addEventListener("input", onEdit);
+    control.addEventListener("change", onEdit);
+    controlWrap.append(control);
+    wrap.append(head, controlWrap);
+
+    if (param.can_disable && !param.required) {
+      const toggle = document.createElement("label");
+      toggle.className = "switch";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.id = "enable-" + param.name;
+      checkbox.checked = draft.enabled;
+      checkbox.addEventListener("change", () => {
+        draft.enabled = checkbox.checked;
+        control.disabled = !draft.enabled;
+        updateSchemaStatus();
+      });
+      toggle.append(checkbox, document.createTextNode("включён"));
+      head.append(toggle);
+    }
+
+    if (param.hint) {
+      const hint = document.createElement("div");
+      hint.className = "param-hint";
+      hint.textContent = param.hint;
+      wrap.append(hint);
+    }
+
+    if (param.doc && param.doc.length) {
+      const details = document.createElement("details");
+      details.className = "param-doc";
+      const summary = document.createElement("summary");
+      summary.textContent = "Описание из config";
+      const text = document.createElement("div");
+      text.textContent = param.doc.join("\n");
+      details.append(summary, text);
+      wrap.append(details);
+    }
+
+    return wrap;
+  }
+
+  function renderSchemaBody() {
+    const body = $("schema-body");
+    body.innerHTML = "";
+    if (!schemaData) return;
+    const params = schemaData.params.filter((param) => param.group === schemaGroup);
+    if (!params.length) {
+      body.textContent = "Нет параметров в этой группе";
+      return;
+    }
+    for (const param of params) body.append(renderSchemaParam(param));
+  }
+
+  async function loadSchema(keepGroup = false) {
+    const previous = schemaGroup;
+    const data = await api("/api/config/schema");
+    schemaData = data;
+    schemaDraft = new Map();
+    for (const param of data.params) {
+      schemaDraft.set(param.name, {
+        value: param.value,
+        enabled: schemaEnabled(param),
+      });
+    }
+    const groups = schemaGroups();
+    schemaGroup =
+      keepGroup && groups.some((group) => group.id === previous)
+        ? previous
+        : groups.length
+          ? groups[0].id
+          : null;
+    $("schema-path").textContent = data.path || "";
+    renderSchemaTabs();
+    renderSchemaBody();
+    updateSchemaStatus();
+  }
+
+  async function openSchemaModal() {
+    if (configLoaded && $("config-text").value !== loadedContent) {
+      if (
+        !confirm(
+          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть графический редактор?"
+        )
+      ) {
+        return;
+      }
+    }
+    $("schema-modal").classList.remove("hidden");
+    $("schema-body").textContent = "загрузка…";
+    $("schema-status").textContent = "";
+    try {
+      await loadSchema();
+    } catch (error) {
+      $("schema-body").textContent = "ошибка: " + error.message;
+    }
+  }
+
+  function closeSchemaModal() {
+    if (
+      Object.keys(changesFromDraft()).length &&
+      !confirm("Закрыть без сохранения изменений?")
+    ) {
+      return;
+    }
+    $("schema-modal").classList.add("hidden");
+  }
+
+  async function saveSchema(restart) {
+    const updates = changesFromDraft();
+    if (!Object.keys(updates).length) return;
+    $("schema-status").textContent = "сохранение…";
+    $("btn-schema-save").disabled = true;
+    $("btn-schema-save-restart").disabled = true;
+    try {
+      const data = await api("/api/config/values", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ updates }),
+      });
+      log("Параметры сохранены: " + data.applied.length + " шт.", "ok");
+      if (restart) {
+        $("schema-status").textContent = "перезапуск…";
+        const status = await api("/api/service/restart", { method: "POST" });
+        renderStatus(status);
+        log("Сервис перезапущен с новым конфигом", "ok");
+      }
+      await loadSchema(true);
+      await loadConfig();
+      updateSchemaStatus(restart ? "сохранено и перезапущено" : "сохранено");
+    } catch (error) {
+      $("schema-status").textContent = "ошибка: " + error.message;
+      log("Параметры: " + error.message, "err");
+      updateSchemaStatus();
+    }
+  }
+
+  $("btn-open-schema").addEventListener("click", openSchemaModal);
+  $("btn-schema-close").addEventListener("click", closeSchemaModal);
+  $("btn-schema-reset").addEventListener("click", () => {
+    if (!schemaData) return;
+    schemaDraft = new Map();
+    for (const param of schemaData.params) {
+      schemaDraft.set(param.name, {
+        value: param.value,
+        enabled: schemaEnabled(param),
+      });
+    }
+    renderSchemaBody();
+    updateSchemaStatus("изменения сброшены");
+  });
+  $("btn-schema-save").addEventListener("click", () => saveSchema(false));
+  $("btn-schema-save-restart").addEventListener("click", () => saveSchema(true));
+  $("schema-modal").addEventListener("click", (event) => {
+    if (event.target === $("schema-modal")) closeSchemaModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !$("schema-modal").classList.contains("hidden")
+    ) {
+      closeSchemaModal();
+    }
+  });
+
+  // --- версия и обновление ---------------------------------------------
+
+  async function loadVersion() {
+    try {
+      const data = await api("/api/version");
+      versionData = data;
+      $("version").textContent = data.version || "недоступно";
+      $("version").title = data.raw || "";
+    } catch (error) {
+      $("version").textContent = "недоступно";
+    }
+  }
+
+  $("btn-update-check").addEventListener("click", async () => {
+    $("update-info").textContent = "проверка…";
+    $("btn-update").hidden = true;
+    try {
+      const data = await api("/api/update/check");
+      if (data.update_available) {
+        if (versionData.update_command_configured) {
+          $("update-info").textContent =
+            "Доступно обновление: " + data.latest + " (сейчас " + data.current + ")";
+          $("btn-update").hidden = false;
+          $("btn-update").textContent = "Обновить до " + data.latest;
+        } else {
+          $("update-info").textContent =
+            "Доступно " + data.latest + " (сейчас " + data.current +
+            "). Автообновление не настроено: задайте ZAPRET_UPDATE_CMD.";
+        }
+      } else {
+        $("update-info").textContent = "Обновлений нет (сейчас " + data.current + ")";
+      }
+    } catch (error) {
+      $("update-info").textContent = "ошибка: " + error.message;
+    }
+  });
+
+  $("btn-update").addEventListener("click", async () => {
+    if (!confirm("Обновить zapret2? Сервис будет перезапущен.")) return;
+    $("update-info").textContent = "обновление…";
+    $("btn-update").disabled = true;
+    try {
+      const data = await api("/api/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restart: true }),
+      });
+      $("update-info").textContent = "обновление завершено";
+      log("Обновление завершено", "ok");
+      if (data.output) {
+        log(data.output.split("\n").slice(-4).join(" | "), "info");
+      }
+      await loadVersion();
+      await refresh();
+    } catch (error) {
+      $("update-info").textContent = "ошибка: " + error.message;
+      log("Обновление: " + error.message, "err");
+    } finally {
+      $("btn-update").disabled = false;
+    }
+  });
+
+  // --- запуск ----------------------------------------------------------
+
+  $("btn-start").addEventListener("click", () => act("start", "Запуск"));
+  $("btn-stop").addEventListener("click", () => act("stop", "Остановка"));
+  $("btn-restart").addEventListener("click", () => act("restart", "Перезапуск"));
+  $("btn-clear").addEventListener("click", () => {
+    $("log").innerHTML = '<div class="log-empty">пока пусто</div>';
+  });
+
+  applyButtons(null);
+  refresh();
+  loadVersion();
+  setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>

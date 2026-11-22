@@ -1,0 +1,30 @@
+services:
+  zapret2-web:
+    build: .
+    image: zapret2-web:latest
+    container_name: zapret2-web
+    restart: unless-stopped
+
+    # Управление systemd-сервисом хоста через nsenter:
+    # нужен доступ к PID 1 и привилегии.
+    privileged: true
+    pid: host
+
+    # Публикуем порт ТОЛЬКО на LAN-интерфейсе роутера.
+    # У этой машины есть публичный интерфейс, поэтому 0.0.0.0 использовать нельзя.
+    ports:
+      - "${WEB_BIND:-192.168.10.1}:${WEB_PORT:-8080}:8080"
+
+    environment:
+      ZAPRET_SERVICE: ${ZAPRET_SERVICE:-zapret2}
+      CONTROL_MODE: ${CONTROL_MODE:-nsenter}
+      CONTROL_TIMEOUT: ${CONTROL_TIMEOUT:-20}
+      WEB_USER: ${WEB_USER:-admin}
+      WEB_PASSWORD: ${WEB_PASSWORD:-}
+
+    # Корень хоста — понадобится для редактирования стратегий,
+    # конфигов и обновления zapret2.
+    volumes:
+      - /:/host:rslave
+      # Локальное время хоста (иначе mtime и бэкапы будут в UTC)
+      - /etc/localtime:/etc/localtime:ro

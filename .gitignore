@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.tar
+Thumbs.db
+Desktop.ini

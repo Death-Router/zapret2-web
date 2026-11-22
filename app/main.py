@@ -19,6 +19,18 @@ from app.config_model import ConfigModel
 from app.config_schema import GROUPS, SchemaError, param_meta, validate_value
 from app.config_store import ConfigError, ConfigNotFound, ConfigStore
 from app.control import ALLOWED_ACTIONS, ControlError, ServiceControl, Settings
+from app.lists import (
+    ListError,
+    ListNotFound,
+    ListValidationError,
+    copy_list,
+    create_list,
+    delete_list,
+    list_files,
+    read_list,
+    save_list,
+    validate_content,
+)
 from app.presets import (
     DATA_ROOT,
     PresetError,
@@ -120,6 +132,25 @@ class PresetApplyPayload(BaseModel):
     restart: bool = False
 
 
+class ListContentPayload(BaseModel):
+    content: str
+    force: bool = False
+
+
+class ListCreatePayload(BaseModel):
+    name: str
+    content: str = ""
+
+
+class ListCopyPayload(BaseModel):
+    name: str
+    new_name: str
+
+
+class ListValidatePayload(BaseModel):
+    content: str
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info(
@@ -133,7 +164,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.5.1", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.6.0", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:
@@ -837,3 +868,66 @@ def preset_apply(payload: PresetApplyPayload) -> dict:
         "report": preview.get("report"),
         **result,
     }
+
+
+@app.get("/api/lists")
+def lists_index() -> dict:
+    return {"lists": list_files(), "data_root": str(DATA_ROOT)}
+
+
+@app.get("/api/lists/{name}")
+def list_read(name: str) -> dict:
+    try:
+        return read_list(name)
+    except ListNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ListError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/lists/{name}")
+def list_save(name: str, payload: ListContentPayload) -> dict:
+    try:
+        return save_list(name, payload.content, force=payload.force)
+    except ListNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ListValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ListError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/lists/validate")
+def list_validate(payload: ListValidatePayload) -> dict:
+    return validate_content(payload.content)
+
+
+@app.post("/api/lists")
+def list_create(payload: ListCreatePayload) -> dict:
+    try:
+        return create_list(payload.name, payload.content)
+    except ListValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ListError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/lists/copy")
+def list_copy(payload: ListCopyPayload) -> dict:
+    try:
+        return copy_list(payload.name, payload.new_name)
+    except ListNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ListError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/lists/{name}")
+def list_delete(name: str) -> dict:
+    try:
+        delete_list(name)
+        return {"ok": True, "deleted": name}
+    except ListNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ListError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

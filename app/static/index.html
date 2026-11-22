@@ -641,6 +641,7 @@
       <button class="btn start" id="btn-open-schema">⚙ Графический редактор</button>
       <button class="btn" id="btn-open-strategies">☰ Стратегии <span id="strategy-count-badge"></span></button>
       <button class="btn" id="btn-open-presets">▤ Пресеты <span id="preset-count-badge"></span></button>
+      <button class="btn" id="btn-open-lists">▦ Списки <span id="list-count-badge"></span></button>
       <span class="hint">Все параметры по группам, с подсказками и описаниями из config.default</span>
     </div>
 
@@ -664,7 +665,7 @@
     </details>
   </section>
 
-  <footer>zapret2 web control · v0.5.1</footer>
+  <footer>zapret2 web control · v0.6.0</footer>
 </main>
 
 <div class="modal hidden" id="strategy-modal" role="dialog" aria-modal="true" aria-labelledby="strategy-title">
@@ -722,6 +723,32 @@
       <span class="hint" id="preset-status"></span>
       <button class="btn small" id="btn-preset-reload">Обновить</button>
       <button class="btn small" id="btn-preset-close-foot">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="list-modal" role="dialog" aria-modal="true" aria-labelledby="list-title">
+  <div class="modal-card strategy-card">
+    <div class="modal-head">
+      <div>
+        <h2 id="list-title">Списки zapret2</h2>
+        <p class="subtitle" id="list-subtitle">—</p>
+      </div>
+      <button class="icon-btn" id="btn-list-close" title="Закрыть">✕</button>
+    </div>
+
+    <div class="strategy-toolbar" id="list-toolbar">
+      <input type="search" id="list-search" placeholder="Поиск списка…" />
+      <button class="btn small" id="btn-list-create">＋ Создать</button>
+      <button class="btn small" id="btn-list-reload">Обновить</button>
+      <span class="hint" id="list-toolbar-status"></span>
+    </div>
+
+    <div class="modal-body" id="list-body">загрузка…</div>
+
+    <div class="modal-foot">
+      <span class="hint" id="list-status"></span>
+      <button class="btn small" id="btn-list-close-foot">Закрыть</button>
     </div>
   </div>
 </div>
@@ -2589,6 +2616,462 @@
       !$("preset-modal").classList.contains("hidden")
     ) {
       closePresetModal();
+    }
+  });
+
+  // --- списки ----------------------------------------------------------
+
+  let listData = { lists: [], data_root: "" };
+  let listView = "list";
+  let listFilter = "";
+  let listBusy = false;
+  let listEditName = null;
+  let listEditOriginal = "";
+  let listEditMeta = null;
+  let listValidation = null;
+
+  function setListStatus(text) {
+    $("list-status").textContent = text;
+  }
+
+  function setListToolbarStatus(text) {
+    $("list-toolbar-status").textContent = text;
+  }
+
+  function formatListSize(bytes) {
+    if (bytes < 1024) return bytes + " Б";
+    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " КБ";
+    return (bytes / 1048576).toFixed(1) + " МБ";
+  }
+
+  function listTypeLabel(type) {
+    return (
+      {
+        hostlist: "домены",
+        ipset: "IP/CIDR",
+        mixed: "смешанный",
+        empty: "пустой",
+      }[type] || type || "—"
+    );
+  }
+
+  function updateListHeader() {
+    const count = listData.lists.length;
+    $("list-subtitle").textContent =
+      (listData.data_root || "") + " · " + count + " списков";
+    $("list-count-badge").textContent = count ? "(" + count + ")" : "";
+  }
+
+  function listEditDirty() {
+    if (listView !== "edit") return false;
+    const textarea = $("list-content");
+    return Boolean(textarea && textarea.value !== listEditOriginal);
+  }
+
+  function renderListValidation(validation) {
+    const box = $("list-validation");
+    if (!box || !validation) return;
+    const counts = validation.counts || {};
+    const summary =
+      "строк " +
+      (counts.lines || 0) +
+      ", доменов " +
+      (counts.domains || 0) +
+      ", IP/CIDR " +
+      (counts.ips || 0) +
+      ", комментариев " +
+      (counts.comments || 0);
+    if (validation.ok) {
+      box.className = "param-hint";
+      box.textContent = "проверено: " + summary;
+    } else {
+      box.className = "param-hint strategy-check";
+      const errors = validation.errors
+        .slice(0, 20)
+        .map(
+          (item) =>
+            "строка " + item.line + ": " + item.reason + " — " + item.text
+        )
+        .join("\n");
+      box.textContent =
+        "ошибки: " + validation.error_count + "\n" + errors;
+    }
+    const forceLabel = $("list-force-label");
+    if (forceLabel) {
+      forceLabel.style.display =
+        validation.ok ? "none" : "inline-flex";
+    }
+  }
+
+  function renderListList() {
+    const body = $("list-body");
+    body.innerHTML = "";
+    const query = listFilter.trim().toLowerCase();
+    const visible = listData.lists.filter(
+      (item) => !query || item.name.toLowerCase().includes(query)
+    );
+    if (!visible.length) {
+      const empty = document.createElement("div");
+      empty.className = "strategy-empty";
+      empty.textContent = "Ничего не найдено";
+      body.append(empty);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "strategy-list";
+    for (const item of visible) {
+      const row = document.createElement("div");
+      row.className = "strategy-row";
+
+      const main = document.createElement("div");
+      main.className = "strategy-main";
+      main.title = "Редактировать список";
+      const name = document.createElement("div");
+      name.className = "strategy-name";
+      name.textContent = item.name;
+      const badges = document.createElement("div");
+      badges.className = "strategy-badges";
+      const add = (text, cls) => {
+        const span = document.createElement("span");
+        span.className = "pill" + (cls ? " " + cls : "");
+        span.textContent = text;
+        badges.append(span);
+      };
+      add(listTypeLabel(item.type), "green");
+      add(item.lines + " строк");
+      add(formatListSize(item.size));
+      if (item.mtime) add(item.mtime.replace("T", " "));
+      main.append(name, badges);
+      main.addEventListener("click", () => openListEdit(item.name));
+
+      const actions = document.createElement("div");
+      actions.className = "strategy-actions";
+      actions.append(
+        iconButton("✎", "Редактировать", () => openListEdit(item.name)),
+        iconButton("⧉", "Копировать", () => copyList(item.name)),
+        iconButton("✕", "Удалить", () => deleteList(item.name))
+      );
+
+      row.append(main, actions);
+      list.append(row);
+    }
+    body.append(list);
+  }
+
+  function renderListEdit() {
+    const body = $("list-body");
+    body.innerHTML = "";
+    if (!listEditName) {
+      listView = "list";
+      renderListModal();
+      return;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "strategy-edit";
+
+    const back = document.createElement("button");
+    back.className = "btn small";
+    back.textContent = "← К списку";
+    back.addEventListener("click", () => {
+      if (listEditDirty() && !confirm("Отменить несохранённые изменения?")) {
+        return;
+      }
+      listView = "list";
+      renderListModal();
+    });
+
+    const title = document.createElement("div");
+    title.className = "strategy-name";
+    title.textContent = listEditName;
+
+    const meta = document.createElement("div");
+    meta.className = "param-hint";
+    meta.id = "list-edit-meta";
+    if (listEditMeta) {
+      meta.textContent =
+        "тип: " +
+        listTypeLabel(listEditMeta.type) +
+        " · " +
+        listEditMeta.lines +
+        " строк · " +
+        formatListSize(listEditMeta.size) +
+        " · изменён " +
+        String(listEditMeta.mtime || "").replace("T", " ");
+    }
+
+    const textarea = document.createElement("textarea");
+    textarea.id = "list-content";
+    textarea.className = "param-textarea";
+    textarea.spellcheck = false;
+    textarea.style.height = "420px";
+    textarea.value = listEditOriginal;
+
+    const hint = document.createElement("div");
+    hint.className = "param-hint";
+    hint.textContent =
+      "Одна запись на строку: домен, IP или CIDR. Строки, начинающиеся с # или ;, — комментарии.";
+
+    const validation = document.createElement("div");
+    validation.className = "param-hint strategy-check";
+    validation.id = "list-validation";
+
+    const forceLabel = document.createElement("label");
+    forceLabel.className = "check";
+    forceLabel.id = "list-force-label";
+    forceLabel.style.display = "none";
+    const force = document.createElement("input");
+    force.type = "checkbox";
+    force.id = "list-force";
+    forceLabel.append(force, document.createTextNode(" сохранить несмотря на ошибки"));
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    const check = document.createElement("button");
+    check.className = "btn small";
+    check.textContent = "Проверить";
+    check.addEventListener("click", validateListEdit);
+    const save = document.createElement("button");
+    save.className = "btn small";
+    save.textContent = "Сохранить";
+    save.addEventListener("click", () => saveListEdit(false));
+    const apply = document.createElement("button");
+    apply.className = "btn small apply";
+    apply.textContent = "Применить";
+    apply.title = "Сохранить список и перезапустить zapret2";
+    apply.addEventListener("click", () => saveListEdit(true));
+    actions.append(check, save, apply);
+
+    wrap.append(
+      back,
+      title,
+      meta,
+      textarea,
+      hint,
+      validation,
+      forceLabel,
+      actions
+    );
+    body.append(wrap);
+    renderListValidation(listValidation);
+  }
+
+  function renderListModal() {
+    $("list-toolbar").style.display = listView === "edit" ? "none" : "";
+    if (listView === "edit") renderListEdit();
+    else renderListList();
+    updateListHeader();
+  }
+
+  async function loadLists() {
+    listBusy = true;
+    $("list-body").textContent = "загрузка…";
+    setListToolbarStatus("");
+    try {
+      const data = await api("/api/lists");
+      listData = data;
+      listView = "list";
+      listEditName = null;
+      listFilter = "";
+      $("list-search").value = "";
+      renderListModal();
+      setListStatus("готово");
+    } catch (error) {
+      $("list-body").textContent = "ошибка: " + error.message;
+      setListStatus("ошибка: " + error.message);
+    } finally {
+      listBusy = false;
+    }
+  }
+
+  async function openListModal() {
+    $("list-modal").classList.remove("hidden");
+    $("list-body").textContent = "загрузка…";
+    await loadLists();
+  }
+
+  function closeListModal() {
+    if (listEditDirty() && !confirm("Закрыть без сохранения изменений?")) {
+      return;
+    }
+    $("list-modal").classList.add("hidden");
+  }
+
+  async function openListEdit(name) {
+    if (listBusy) return;
+    listBusy = true;
+    setListStatus("загрузка…");
+    try {
+      const data = await api("/api/lists/" + encodeURIComponent(name));
+      listEditName = data.name;
+      listEditOriginal = data.content;
+      listEditMeta = data;
+      listValidation = data.validation;
+      listView = "edit";
+      renderListModal();
+      setListStatus("готово");
+    } catch (error) {
+      setListStatus("ошибка: " + error.message);
+    } finally {
+      listBusy = false;
+    }
+  }
+
+  async function validateListEdit() {
+    const textarea = $("list-content");
+    if (!textarea) return;
+    setListStatus("проверка…");
+    try {
+      const validation = await api("/api/lists/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: textarea.value }),
+      });
+      listValidation = validation;
+      renderListValidation(validation);
+      setListStatus(
+        validation.ok
+          ? "проверено"
+          : "ошибки: " + validation.error_count
+      );
+    } catch (error) {
+      setListStatus("ошибка: " + error.message);
+    }
+  }
+
+  async function saveListEdit(restart) {
+    if (listBusy || !listEditName) return;
+    if (
+      restart &&
+      !confirm("Сохранить список и перезапустить zapret2?")
+    ) {
+      return;
+    }
+    const textarea = $("list-content");
+    if (!textarea) return;
+    listBusy = true;
+    setListStatus(restart ? "применение…" : "сохранение…");
+    try {
+      const data = await api(
+        "/api/lists/" + encodeURIComponent(listEditName),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            content: textarea.value,
+            force: $("list-force").checked,
+          }),
+        }
+      );
+      listEditOriginal = data.content;
+      listEditMeta = data;
+      listValidation = data.validation;
+      let note = data.changed
+        ? "сохранено" + (data.backup ? " (бэкап " + data.backup + ")" : "")
+        : "без изменений";
+      if (restart) {
+        const status = await api("/api/service/restart", {
+          method: "POST",
+        });
+        renderStatus(status);
+        note += ", zapret2 перезапущен";
+      }
+      await loadLists();
+      setListStatus(note);
+      log("Список " + listEditName + ": " + note, "ok");
+    } catch (error) {
+      setListStatus("ошибка: " + error.message);
+      log("Список: " + error.message, "err");
+      await validateListEdit();
+    } finally {
+      listBusy = false;
+    }
+  }
+
+  async function createList() {
+    const raw = prompt("Имя нового списка", "new-list.txt");
+    if (!raw) return;
+    if (listBusy) return;
+    listBusy = true;
+    try {
+      const data = await api("/api/lists", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: raw, content: "" }),
+      });
+      await loadLists();
+      await openListEdit(data.name);
+    } catch (error) {
+      setListStatus("ошибка: " + error.message);
+    } finally {
+      listBusy = false;
+    }
+  }
+
+  async function copyList(name) {
+    const raw = prompt("Новое имя списка", name);
+    if (!raw) return;
+    if (listBusy) return;
+    listBusy = true;
+    try {
+      const data = await api("/api/lists/copy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, new_name: raw }),
+      });
+      await loadLists();
+      setListToolbarStatus("скопировано: " + data.name);
+    } catch (error) {
+      setListStatus("ошибка: " + error.message);
+    } finally {
+      listBusy = false;
+    }
+  }
+
+  async function deleteList(name) {
+    if (listBusy) return;
+    if (
+      !confirm(
+        "Удалить список «" +
+          name +
+          "»? Он может использоваться пресетами или стратегиями. Файл уйдёт в .trash."
+      )
+    ) {
+      return;
+    }
+    listBusy = true;
+    try {
+      await api("/api/lists/" + encodeURIComponent(name), {
+        method: "DELETE",
+      });
+      await loadLists();
+      setListToolbarStatus("в корзину: " + name);
+    } catch (error) {
+      setListStatus("ошибка: " + error.message);
+    } finally {
+      listBusy = false;
+    }
+  }
+
+  $("btn-open-lists").addEventListener("click", openListModal);
+  $("btn-list-close").addEventListener("click", closeListModal);
+  $("btn-list-close-foot").addEventListener("click", closeListModal);
+  $("btn-list-reload").addEventListener("click", loadLists);
+  $("btn-list-create").addEventListener("click", createList);
+  $("list-search").addEventListener("input", (event) => {
+    listFilter = event.target.value;
+    if (listView === "list") renderListList();
+  });
+  $("list-modal").addEventListener("click", (event) => {
+    if (event.target === $("list-modal")) closeListModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !$("list-modal").classList.contains("hidden")
+    ) {
+      closeListModal();
     }
   });
 

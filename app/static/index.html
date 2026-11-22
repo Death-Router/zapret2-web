@@ -664,7 +664,7 @@
     </details>
   </section>
 
-  <footer>zapret2 web control · v0.5.0</footer>
+  <footer>zapret2 web control · v0.5.1</footer>
 </main>
 
 <div class="modal hidden" id="strategy-modal" role="dialog" aria-modal="true" aria-labelledby="strategy-title">
@@ -709,7 +709,9 @@
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
       <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
-      <button class="btn small" id="btn-preset-import">⬆ Импорт ZIP</button>
+      <button class="btn small" id="btn-preset-import-folder" title="Выберите корень папки Zapret GUI (presets/lua/bin/lists)">⬆ Импорт папки</button>
+      <button class="btn small" id="btn-preset-import" title="Запасной вариант: ZIP с presets/lua/bin/lists">ZIP</button>
+      <input type="file" id="preset-folder" webkitdirectory directory multiple hidden />
       <input type="file" id="preset-file" accept=".zip,application/zip" hidden />
       <span class="hint" id="preset-toolbar-status"></span>
     </div>
@@ -2438,8 +2440,11 @@
         data.skipped.length +
         ", ошибок " +
         data.errors.length +
-        ", ассетов " +
-        data.assets_copied;
+        ", ассетов: " +
+        (data.assets_used ?? data.assets_copied) +
+        " (записано " +
+        data.assets_copied +
+        ")";
       await loadPresets();
       setPresetToolbarStatus(summary);
       if (data.errors.length) {
@@ -2459,28 +2464,111 @@
     }
   }
 
-  function setupPresetDrop(element) {
-    element.addEventListener("dragover", (event) => {
-      event.preventDefault();
-      element.classList.add("drag");
-    });
-    element.addEventListener("dragleave", () => {
-      element.classList.remove("drag");
-    });
-    element.addEventListener("drop", (event) => {
-      event.preventDefault();
-      element.classList.remove("drag");
-      const file = event.dataTransfer && event.dataTransfer.files[0];
-      if (file) importPresetZip(file);
-    });
+  const PRESET_FOLDER_KINDS = new Set(["presets", "lua", "bin", "lists"]);
+
+  async function importPresetFolder(fileList) {
+    if (presetBusy) return;
+    const selected = [];
+    let totalBytes = 0;
+    for (const file of Array.from(fileList || [])) {
+      const rel = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
+      const parts = rel.split("/").filter(Boolean);
+      const index = parts.findIndex((part) =>
+        PRESET_FOLDER_KINDS.has(part.toLowerCase())
+      );
+      if (index === -1) continue;
+      selected.push({ file, path: parts.slice(index).join("/") });
+      totalBytes += file.size;
+    }
+
+    if (!selected.length) {
+      setPresetToolbarStatus(
+        "В папке нет presets/lua/bin/lists. Выберите корень Zapret GUI."
+      );
+      $("preset-folder").value = "";
+      return;
+    }
+
+    const presetCount = selected.filter(
+      (item) =>
+        item.path.toLowerCase().startsWith("presets/") &&
+        item.path.toLowerCase().endsWith(".txt")
+    ).length;
+    const summary =
+      selected.length +
+      " файлов (" +
+      (totalBytes / 1048576).toFixed(1) +
+      " МБ), пресетов: " +
+      presetCount;
+    if (!confirm("Импортировать " + summary + "?")) {
+      $("preset-folder").value = "";
+      return;
+    }
+
+    presetBusy = true;
+    setPresetToolbarStatus("загрузка " + summary + "…");
+    try {
+      const form = new FormData();
+      form.append(
+        "overwrite",
+        $("preset-overwrite").checked ? "true" : "false"
+      );
+      form.append(
+        "paths",
+        JSON.stringify(selected.map((item) => item.path))
+      );
+      for (const item of selected) {
+        form.append("files", item.file, item.path);
+      }
+      const response = await fetch("/api/presets/import-folder", {
+        method: "POST",
+        body: form,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "HTTP " + response.status);
+      }
+      const result =
+        "импортировано " +
+        data.imported.length +
+        ", пропущено " +
+        data.skipped.length +
+        ", ошибок " +
+        data.errors.length +
+        ", ассетов: " +
+        (data.assets_used ?? data.assets_copied) +
+        " (записано " +
+        data.assets_copied +
+        ")";
+      await loadPresets();
+      setPresetToolbarStatus(result);
+      if (data.errors.length) {
+        const first = data.errors
+          .slice(0, 3)
+          .map((item) => item.preset + ": " + item.error)
+          .join(" | ");
+        setPresetStatus("ошибки: " + first);
+        log("Импорт папки: " + first, "err");
+      }
+    } catch (error) {
+      setPresetToolbarStatus("ошибка: " + error.message);
+      log("Импорт папки: " + error.message, "err");
+    } finally {
+      presetBusy = false;
+      $("preset-folder").value = "";
+    }
   }
-  setupPresetDrop($("btn-preset-import"));
-  setupPresetDrop($("preset-body"));
 
   $("btn-open-presets").addEventListener("click", openPresetModal);
   $("btn-preset-close").addEventListener("click", closePresetModal);
   $("btn-preset-close-foot").addEventListener("click", closePresetModal);
   $("btn-preset-reload").addEventListener("click", loadPresets);
+  $("btn-preset-import-folder").addEventListener("click", () => {
+    $("preset-folder").click();
+  });
+  $("preset-folder").addEventListener("change", (event) => {
+    importPresetFolder(event.target.files);
+  });
   $("btn-preset-import").addEventListener("click", () => {
     $("preset-file").click();
   });

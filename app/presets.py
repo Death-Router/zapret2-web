@@ -439,25 +439,61 @@ def _zip_parts(name: str) -> list[str]:
     normalized = name.replace("\\", "/")
     path = PurePosixPath(normalized)
     if path.is_absolute() or any(part in ("..", "") for part in path.parts):
-        raise PresetError(f"Недопустимый путь в ZIP: {name}")
+        raise PresetError(f"Недопустимый путь: {name}")
     if path.parts and re.match(r"^[A-Za-z]:$", path.parts[0]):
         raise PresetError(
-            "ZIP содержит диск Windows (C:). Запакуйте содержимое папки, а не диск."
+            "Путь содержит диск Windows (C:). Выберите папку, а не диск."
         )
     return list(path.parts)
 
 
-def _read_zip(data: bytes) -> tuple[dict[str, str], dict[tuple[str, str], bytes]]:
-    if len(data) > MAX_ZIP_BYTES:
-        raise PresetError("ZIP слишком большой (максимум 100 МБ)")
+def _classify_files(
+    files: dict[str, bytes],
+) -> tuple[dict[str, str], dict[tuple[str, str], bytes]]:
     presets: dict[str, str] = {}
     assets: dict[tuple[str, str], bytes] = {}
+
+    for name, data in files.items():
+        parts = _zip_parts(name)
+        lowered = [part.lower() for part in parts]
+
+        if "presets" in lowered:
+            index = len(lowered) - 1 - lowered[::-1].index("presets")
+            rel = "/".join(parts[index + 1 :])
+            if rel.lower().endswith(".txt"):
+                try:
+                    presets[rel] = data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise PresetError(f"Пресет {rel} не в UTF-8") from exc
+            continue
+
+        for kind in KINDS:
+            if kind in lowered:
+                index = len(lowered) - 1 - lowered[::-1].index(kind)
+                rel = "/".join(parts[index + 1 :])
+                if rel:
+                    assets[(kind, rel)] = data
+                break
+        else:
+            if parts and parts[-1].lower().endswith(".txt"):
+                try:
+                    presets["/".join(parts)] = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+
+    return presets, assets
+
+
+def _read_zip_files(data: bytes) -> dict[str, bytes]:
+    if len(data) > MAX_ZIP_BYTES:
+        raise PresetError("ZIP слишком большой (максимум 100 МБ)")
 
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise PresetError("Файл не является корректным ZIP") from exc
 
+    files: dict[str, bytes] = {}
     total = 0
     count = 0
     with archive:
@@ -475,45 +511,13 @@ def _read_zip(data: bytes) -> tuple[dict[str, str], dict[tuple[str, str], bytes]
                 raise PresetError("Симлинки в ZIP не поддерживаются")
 
             parts = _zip_parts(info.filename)
-            lowered = [part.lower() for part in parts]
+            files["/".join(parts)] = archive.read(info)
 
-            preset_index = None
-            if "presets" in lowered:
-                preset_index = (
-                    len(lowered) - 1 - lowered[::-1].index("presets")
-                )
-            if preset_index is not None:
-                rel = "/".join(parts[preset_index + 1 :])
-                if rel.lower().endswith(".txt"):
-                    try:
-                        presets[rel] = archive.read(info).decode("utf-8")
-                    except UnicodeDecodeError as exc:
-                        raise PresetError(
-                            f"Пресет {rel} не в UTF-8"
-                        ) from exc
-                continue
+    return files
 
-            for kind in KINDS:
-                if kind in lowered:
-                    index = len(lowered) - 1 - lowered[::-1].index(kind)
-                    rel = "/".join(parts[index + 1 :])
-                    if rel:
-                        assets[(kind, rel)] = archive.read(info)
-                    break
-            else:
-                if parts and parts[-1].lower().endswith(".txt"):
-                    try:
-                        presets["/".join(parts)] = archive.read(info).decode(
-                            "utf-8"
-                        )
-                    except UnicodeDecodeError:
-                        pass
 
-    if not presets:
-        raise PresetError(
-            "В ZIP не найдено ни одного пресета (ожидается presets/*.txt)"
-        )
-    return presets, assets
+def _read_zip(data: bytes) -> tuple[dict[str, str], dict[tuple[str, str], bytes]]:
+    return _classify_files(_read_zip_files(data))
 
 
 def _find_asset(
@@ -551,7 +555,8 @@ def _import_one(
 ) -> dict:
     refs = asset_refs(text)
     missing: list[str] = []
-    copied: list[str] = []
+    used: set[str] = set()
+    written: set[str] = set()
     slug = _safe_name(name)
     rewritten = text
 
@@ -562,9 +567,7 @@ def _import_one(
         target = DATA_ROOT / ref["kind"] / ref["rel"]
 
         if source_data is None:
-            if target.exists():
-                final = target
-            else:
+            if not target.exists():
                 missing.append(f"{ref['kind']}/{ref['rel']}")
                 continue
         else:
@@ -581,9 +584,13 @@ def _import_one(
                         / slug
                         / ref["rel"]
                     )
-            _atomic_write_bytes(target, source_data)
-            copied.append(str(target))
+                    _atomic_write_bytes(target, source_data)
+                    written.add(str(target))
+            else:
+                _atomic_write_bytes(target, source_data)
+                written.add(str(target))
 
+        used.add(str(target))
         final_text = str(target)
         if ref["raw"] != final_text:
             rewritten = rewritten.replace(ref["raw"], final_text)
@@ -604,31 +611,49 @@ def _import_one(
             "name": name,
             "source": source,
             "imported_at": _now(),
-            "assets_copied": sorted(set(copied)),
+            "assets_used": sorted(used),
+            "assets_written": sorted(written),
             "missing": [],
             "strategies": _count_strategies(rewritten),
         },
     )
     return {
         "name": name,
-        "assets_copied": len(set(copied)),
+        "assets_used": sorted(used),
+        "assets_written": sorted(written),
         "strategies": _count_strategies(rewritten),
     }
 
 
-def import_zip(data: bytes, overwrite: bool = False) -> dict:
-    presets, assets = _read_zip(data)
+def import_tree(files: dict[str, bytes], overwrite: bool = False) -> dict:
+    if not files:
+        raise PresetError("Не передано ни одного файла")
+    if len(files) > MAX_ZIP_FILES:
+        raise PresetError("Слишком много файлов")
+    if sum(len(data) for data in files.values()) > MAX_ZIP_BYTES:
+        raise PresetError("Слишком большой объём файлов")
+
+    presets, assets = _classify_files(files)
+    if not presets:
+        raise PresetError(
+            "Не найдено пресетов (ожидается папка presets с *.txt)"
+        )
+
     imported: list[dict] = []
     skipped: list[dict] = []
     errors: list[dict] = []
     used: set[str] = set()
+    written: set[str] = set()
+    names: set[str] = set()
 
     for rel, text in sorted(presets.items(), key=lambda item: item[0].lower()):
         base = PurePosixPath(rel).stem.strip() or "preset"
         try:
-            name = _unique_name(_safe_name(base), used)
-            used.add(name)
+            name = _unique_name(_safe_name(base), names)
+            names.add(name)
             result = _import_one(name, text, assets, overwrite, rel)
+            used.update(result.pop("assets_used", []))
+            written.update(result.pop("assets_written", []))
             imported.append(result)
         except PresetError as exc:
             message = str(exc)
@@ -641,7 +666,10 @@ def import_zip(data: bytes, overwrite: bool = False) -> dict:
         "imported": imported,
         "skipped": skipped,
         "errors": errors,
-        "assets_copied": sum(
-            item.get("assets_copied", 0) for item in imported
-        ),
+        "assets_used": len(used),
+        "assets_copied": len(written),
     }
+
+
+def import_zip(data: bytes, overwrite: bool = False) -> dict:
+    return import_tree(_read_zip_files(data), overwrite)

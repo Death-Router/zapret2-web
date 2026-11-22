@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import secrets
@@ -27,6 +28,7 @@ from app.presets import (
     copy_preset,
     delete_preset,
     get_active as get_active_preset,
+    import_tree,
     import_zip,
     list_presets,
     read_preset,
@@ -131,7 +133,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.5.1", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:
@@ -767,6 +769,42 @@ async def preset_import(
         ) from exc
     try:
         return import_zip(data, overwrite)
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/presets/import-folder")
+async def preset_import_folder(
+    files: list[UploadFile] = File(...),
+    paths: str = Form("[]"),
+    overwrite: bool = Form(False),
+) -> dict:
+    try:
+        path_list = json.loads(paths)
+        if not isinstance(path_list, list):
+            path_list = []
+    except ValueError:
+        path_list = []
+
+    tree: dict[str, bytes] = {}
+    for index, upload in enumerate(files):
+        relative = (
+            path_list[index]
+            if index < len(path_list)
+            else (upload.filename or "")
+        )
+        if not relative:
+            continue
+        try:
+            tree[str(relative)] = await upload.read()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Не удалось прочитать {relative}: {exc}",
+            ) from exc
+
+    try:
+        return import_tree(tree, overwrite)
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -24,8 +24,9 @@ services:
       ZAPRET_CONFIG_PATH: ${ZAPRET_CONFIG_PATH:-/host/opt/zapret2/config}
       ZAPRET_BIN: ${ZAPRET_BIN:-/opt/zapret2/nfq2/nfqws2}
       ZAPRET_DATA_ROOT: ${ZAPRET_DATA_ROOT:-/var/lib/zapret2}
-      ZAPRET_UPDATE_CMD: ${ZAPRET_UPDATE_CMD:-}
-      ZAPRET_UPDATE_TIMEOUT: ${ZAPRET_UPDATE_TIMEOUT:-600}
+      ZAPRET_INSTALL_DIR: ${ZAPRET_INSTALL_DIR:-/opt/zapret2}
+      ZAPRET_UPDATE_TIMEOUT: ${ZAPRET_UPDATE_TIMEOUT:-180}
+      ZAPRET_BACKUP_ROOT: ${ZAPRET_BACKUP_ROOT:-/host/var/backups/zapret2}
 
     # Корень хоста — понадобится для редактирования стратегий,
     # конфигов и обновления zapret2.

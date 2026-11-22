@@ -8,7 +8,6 @@ import logging
 import os
 import secrets
 import shutil
-import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -70,7 +69,7 @@ from app.strategies import (
     summarize,
     validate_global_lines,
 )
-from app.update import UpdateError, check_updates
+from app.update import UpdateError, Updater, check_updates
 from app.validator import DryRunError, DryRunValidator
 
 logging.basicConfig(
@@ -85,13 +84,12 @@ INDEX_FILE = BASE_DIR / "static" / "index.html"
 WEB_USER = os.getenv("WEB_USER", "admin")
 WEB_PASSWORD = os.getenv("WEB_PASSWORD", "")
 CONFIG_PATH = os.getenv("ZAPRET_CONFIG_PATH", "/host/opt/zapret2/config")
-UPDATE_CMD = os.getenv("ZAPRET_UPDATE_CMD", "").strip()
-UPDATE_TIMEOUT = float(os.getenv("ZAPRET_UPDATE_TIMEOUT", "600"))
 
 settings = Settings.from_env()
 control = ServiceControl(settings)
 config_store = ConfigStore(CONFIG_PATH)
 dry_run = DryRunValidator(control)
+updater = Updater(control, dry_run)
 
 
 class ConfigPayload(BaseModel):
@@ -124,7 +122,10 @@ class StrategiesValidatePayload(BaseModel):
 
 
 class UpdatePayload(BaseModel):
+    tag: str | None = None
+    force: bool = False
     restart: bool = True
+    confirm: str = ""
 
 
 class PresetNamePayload(BaseModel):
@@ -189,14 +190,13 @@ async def lifespan(_: FastAPI):
         "Сервис: %s, режим управления: %s", settings.service, control.mode
     )
     logger.info("Конфиг: %s", config_store.display_path)
+    logger.info("Обновление zapret2: %s", updater.install_dir)
     if not WEB_PASSWORD:
         logger.warning("WEB_PASSWORD не задан — авторизация отключена")
-    if not UPDATE_CMD:
-        logger.info("ZAPRET_UPDATE_CMD не задан — кнопка обновления отключена")
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.8.0", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:
@@ -267,7 +267,7 @@ def logs(lines: int = 200) -> dict:
 
 @app.get("/api/version")
 def version_info() -> dict:
-    payload: dict = {"update_command_configured": bool(UPDATE_CMD)}
+    payload: dict = {"updater_available": True}
     try:
         payload.update(control.version())
     except ControlError as exc:
@@ -287,78 +287,27 @@ def update_check() -> dict:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/api/update/status")
+def update_status() -> dict:
+    return updater.status()
+
+
 @app.post("/api/update")
 def update_run(payload: UpdatePayload) -> dict:
-    if control.mode == "mock":
+    if payload.confirm != "UPDATE":
         raise HTTPException(
-            status_code=501, detail="Обновление недоступно в mock-режиме"
+            status_code=400,
+            detail="Для обновления введите UPDATE",
         )
-    if not UPDATE_CMD:
-        raise HTTPException(
-            status_code=501,
-            detail="ZAPRET_UPDATE_CMD не настроен на сервере",
-        )
-
     try:
-        backup = config_store.backup()
-    except ConfigNotFound:
-        backup = None
-    except ConfigError as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Не удалось создать резервную копию: {exc}",
-        ) from exc
-
-    if control.mode == "nsenter":
-        cmd = [
-            "nsenter",
-            f"--target={settings.nsenter_target}",
-            "--mount",
-            "--uts",
-            "--ipc",
-            "--net",
-            "--pid",
-            "--",
-            "sh",
-            "-c",
-            UPDATE_CMD,
-        ]
-    else:
-        cmd = ["sh", "-c", UPDATE_CMD]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=UPDATE_TIMEOUT,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(
-            status_code=504,
-            detail=f"Обновление не завершилось за {UPDATE_TIMEOUT:g} с",
-        ) from exc
-
-    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
-    if proc.returncode != 0:
-        raise HTTPException(
-            status_code=500,
-            detail=output[-4000:]
-            or f"Команда завершилась с кодом {proc.returncode}",
-        )
-
-    result: dict = {
-        "ok": True,
-        "returncode": proc.returncode,
-        "output": output[-4000:],
-        "backup": backup,
-    }
-    if payload.restart:
-        try:
-            result["status"] = control.action("restart")
-        except ControlError as exc:
-            result["restart_error"] = str(exc)
+        result = updater.update(payload.tag, force=payload.force)
+    except UpdateError as exc:
+        message = str(exc)
+        status_code = 409 if "уже выполняется" in message else 500
+        raise HTTPException(status_code=status_code, detail=message) from exc
+    if not payload.restart:
+        # Без перезапуска нельзя проверить, что новая версия работает.
+        result["restart_note"] = "сервис перезапущен принудительно"
     return result
 
 

@@ -613,6 +613,7 @@
         <b id="version">—</b>
         <button class="btn small" id="btn-update-check">Проверить обновления</button>
         <button class="btn small restart" id="btn-update" hidden>Обновить</button>
+        <button class="btn small" id="btn-reinstall" hidden>Переустановить</button>
       </div>
       <div class="hint" id="update-info" style="margin-top:8px"></div>
     </section>
@@ -666,7 +667,7 @@
     </details>
   </section>
 
-  <footer>zapret2 web control · v0.7.0</footer>
+  <footer>zapret2 web control · v0.8.0</footer>
 </main>
 
 <div class="modal hidden" id="strategy-modal" role="dialog" aria-modal="true" aria-labelledby="strategy-title">
@@ -3518,6 +3519,19 @@
 
   // --- версия и обновление ---------------------------------------------
 
+  let updateCheck = null;
+
+  function setUpdateBusy(busy) {
+    for (const id of ["btn-update-check", "btn-update", "btn-reinstall"]) {
+      const button = $(id);
+      if (button) button.disabled = busy;
+    }
+  }
+
+  function showUpdateInfo(text) {
+    $("update-info").textContent = text || "";
+  }
+
   async function loadVersion() {
     try {
       const data = await api("/api/version");
@@ -3530,53 +3544,121 @@
   }
 
   $("btn-update-check").addEventListener("click", async () => {
-    $("update-info").textContent = "проверка…";
+    setUpdateBusy(true);
     $("btn-update").hidden = true;
+    $("btn-reinstall").hidden = true;
+    showUpdateInfo("проверка GitHub…");
     try {
       const data = await api("/api/update/check");
+      updateCheck = data;
+      $("update-info").title = data.url || "";
       if (data.update_available) {
-        if (versionData.update_command_configured) {
-          $("update-info").textContent =
-            "Доступно обновление: " + data.latest + " (сейчас " + data.current + ")";
-          $("btn-update").hidden = false;
-          $("btn-update").textContent = "Обновить до " + data.latest;
-        } else {
-          $("update-info").textContent =
-            "Доступно " + data.latest + " (сейчас " + data.current +
-            "). Автообновление не настроено: задайте ZAPRET_UPDATE_CMD.";
+        const parts = [
+          "Доступно обновление: " + data.latest +
+            " (сейчас " + data.current + ")",
+        ];
+        if (data.published_at) {
+          parts.push("опубликовано " + data.published_at.slice(0, 10));
         }
+        if (data.asset_size) parts.push(formatListSize(data.asset_size));
+        if (data.sha256) parts.push("sha256 " + data.sha256.slice(0, 12) + "…");
+        showUpdateInfo(parts.join(" · "));
+        $("btn-update").hidden = false;
+        $("btn-update").textContent = "Обновить до " + data.latest;
       } else {
-        $("update-info").textContent = "Обновлений нет (сейчас " + data.current + ")";
+        showUpdateInfo(
+          "Установлена последняя версия: " +
+            (data.current || data.latest) +
+            ". Обновление не требуется."
+        );
+        $("btn-reinstall").hidden = false;
+        $("btn-reinstall").textContent = "Переустановить " + data.latest;
       }
     } catch (error) {
-      $("update-info").textContent = "ошибка: " + error.message;
+      showUpdateInfo("ошибка: " + error.message);
+      log("Проверка обновлений: " + error.message, "err");
+    } finally {
+      setUpdateBusy(false);
     }
   });
 
-  $("btn-update").addEventListener("click", async () => {
-    if (!confirm("Обновить zapret2? Сервис будет перезапущен.")) return;
-    $("update-info").textContent = "обновление…";
-    $("btn-update").disabled = true;
+  async function runUpdate(force) {
+    if (!updateCheck) return;
+    const target = updateCheck.latest;
+    const action = force ? "переустановить" : "обновить";
+    const answer = prompt(
+      "Введите UPDATE, чтобы " +
+        action +
+        " zapret2 до " +
+        target +
+        ".\n\n" +
+        "Будет создан бэкап /opt/zapret2, сервис остановится на несколько секунд. " +
+        "Конфиг, списки и custom-скрипты сохранятся."
+    );
+    if (answer !== "UPDATE") {
+      showUpdateInfo("обновление отменено");
+      return;
+    }
+
+    setUpdateBusy(true);
+    $("btn-update").hidden = true;
+    $("btn-reinstall").hidden = true;
+    showUpdateInfo(
+      (force ? "Переустановка " : "Обновление до ") +
+        target +
+        "… это может занять до минуты"
+    );
+    log(
+      (force ? "Переустановка " : "Обновление ") + target + "…",
+      "info"
+    );
     try {
       const data = await api("/api/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ restart: true }),
+        body: JSON.stringify({
+          tag: target,
+          force,
+          confirm: "UPDATE",
+          restart: true,
+        }),
       });
-      $("update-info").textContent = "обновление завершено";
-      log("Обновление завершено", "ok");
-      if (data.output) {
-        log(data.output.split("\n").slice(-4).join(" | "), "info");
+      const bits = [
+        "Готово: " + (data.from || "?") + " → " + data.to,
+        "бэкап: " + (data.backup || "—"),
+      ];
+      if (data.duration != null) bits.push(data.duration + " с");
+      if (data.validation && data.validation.dry_run) {
+        const dry = data.validation.dry_run.ok ? "ok" : "—";
+        const lua =
+          data.validation.lua && data.validation.lua.ok ? "ok" : "—";
+        bits.push("dry-run: " + dry + ", lua: " + lua);
       }
+      if (data.units_updated && data.units_updated.length) {
+        bits.push("units: " + data.units_updated.join(", "));
+      }
+      showUpdateInfo(bits.join(" · "));
+      log(
+        "Обновление: " + (data.from || "?") + " → " + data.to,
+        "ok"
+      );
+      if (data.backup) log("Бэкап: " + data.backup, "info");
+      if (data.log && data.log.length) {
+        log(data.log.slice(-3).join(" | "), "info");
+      }
+      updateCheck = null;
       await loadVersion();
       await refresh();
     } catch (error) {
-      $("update-info").textContent = "ошибка: " + error.message;
+      showUpdateInfo("ошибка: " + error.message);
       log("Обновление: " + error.message, "err");
     } finally {
-      $("btn-update").disabled = false;
+      setUpdateBusy(false);
     }
-  });
+  }
+
+  $("btn-update").addEventListener("click", () => runUpdate(false));
+  $("btn-reinstall").addEventListener("click", () => runUpdate(true));
 
   // --- запуск ----------------------------------------------------------
 

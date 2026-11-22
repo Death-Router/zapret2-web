@@ -2406,7 +2406,7 @@
         method: "DELETE",
       });
       await loadPresets();
-      setPresetStatus("удалено: " + name);
+      setPresetStatus("в корзину: " + name);
     } catch (error) {
       setPresetStatus("ошибка: " + error.message);
     } finally {

@@ -27,6 +27,7 @@ DATA_ROOT = Path(os.getenv("ZAPRET_DATA_ROOT", "/var/lib/zapret2"))
 PRESETS_DIR = DATA_ROOT / "presets"
 MANAGED_DIR = DATA_ROOT / "managed"
 STATE_FILE = MANAGED_DIR / "state.json"
+TRASH_DIR = MANAGED_DIR / "trash"
 
 MAX_PRESET_BYTES = 2_000_000
 MAX_ZIP_BYTES = 100 * 1024 * 1024
@@ -411,11 +412,25 @@ def delete_preset(name: str) -> None:
     path = preset_path(name)
     if not path.exists():
         raise PresetNotFound(f"Пресет не найден: {name}")
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    target = TRASH_DIR / f"{stamp}-{path.name}"
+    counter = 1
+    while target.exists():
+        target = TRASH_DIR / f"{stamp}-{counter}-{path.name}"
+        counter += 1
+    _atomic_write_bytes(target, path.read_bytes())
     path.unlink()
-    try:
-        meta_path(name).unlink()
-    except OSError:
-        pass
+
+    meta = meta_path(name)
+    if meta.exists():
+        try:
+            meta_target = TRASH_DIR / f"{stamp}-{meta.name}"
+            _atomic_write_bytes(meta_target, meta.read_bytes())
+            meta.unlink()
+        except OSError:
+            pass
     if get_active() == name:
         clear_active()
 

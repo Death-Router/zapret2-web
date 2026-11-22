@@ -10,7 +10,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
@@ -18,7 +18,19 @@ from app.config_model import ConfigModel
 from app.config_schema import GROUPS, SchemaError, param_meta, validate_value
 from app.config_store import ConfigError, ConfigNotFound, ConfigStore
 from app.control import ALLOWED_ACTIONS, ControlError, ServiceControl, Settings
+from app.presets import PresetError, convert_preset
+from app.strategies import (
+    Strategy,
+    StrategyError,
+    StrategySet,
+    merge_ports,
+    parse_strategy_options,
+    serialize_strategy_set,
+    summarize,
+    validate_global_lines,
+)
 from app.update import UpdateError, check_updates
+from app.validator import DryRunError, DryRunValidator
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,6 +50,7 @@ UPDATE_TIMEOUT = float(os.getenv("ZAPRET_UPDATE_TIMEOUT", "600"))
 settings = Settings.from_env()
 control = ServiceControl(settings)
 config_store = ConfigStore(CONFIG_PATH)
+dry_run = DryRunValidator(control)
 
 
 class ConfigPayload(BaseModel):
@@ -46,6 +59,25 @@ class ConfigPayload(BaseModel):
 
 class ConfigValuesPayload(BaseModel):
     updates: dict[str, dict]
+
+
+class StrategyItem(BaseModel):
+    name: str = ""
+    lines: list[str]
+
+
+class StrategiesPayload(BaseModel):
+    global_lines: list[str] | None = None
+    strategies: list[StrategyItem]
+    ports: dict[str, str] | None = None
+    merge_ports: bool = True
+    restart: bool = False
+    validate: bool = True
+
+
+class StrategiesValidatePayload(BaseModel):
+    global_lines: list[str] | None = None
+    strategies: list[StrategyItem]
 
 
 class UpdatePayload(BaseModel):
@@ -65,7 +97,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.4.0", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:
@@ -349,3 +381,195 @@ def config_values(payload: ConfigValuesPayload) -> dict:
         "applied": sorted(normalized),
         **result,
     }
+
+
+def _current_strategy_set() -> tuple[dict, ConfigModel, StrategySet]:
+    data = _read_config_or_raise()
+    model = ConfigModel(data["content"])
+    entry = model.by_name.get("NFQWS2_OPT")
+    if entry is None:
+        raise HTTPException(
+            status_code=404, detail="Параметр NFQWS2_OPT не найден"
+        )
+    return data, model, parse_strategy_options(entry.value)
+
+
+def _strategy_items(strategy_set: StrategySet) -> list[dict]:
+    return [
+        {
+            "index": index,
+            "name": strategy.name,
+            "lines": strategy.lines,
+            "summary": summarize(strategy),
+        }
+        for index, strategy in enumerate(strategy_set.strategies)
+    ]
+
+
+def _ports_from_model(model: ConfigModel) -> dict:
+    def get(name: str) -> str:
+        entry = model.by_name.get(name)
+        return entry.value if entry else ""
+
+    return {"tcp": get("NFQWS2_PORTS_TCP"), "udp": get("NFQWS2_PORTS_UDP")}
+
+
+def _build_strategy_set(
+    payload_global_lines: list[str] | None,
+    items: list[StrategyItem],
+    current: StrategySet,
+) -> StrategySet:
+    global_lines = (
+        current.global_lines
+        if payload_global_lines is None
+        else list(payload_global_lines)
+    )
+    return StrategySet(
+        global_lines=global_lines,
+        strategies=[Strategy(item.name, list(item.lines)) for item in items],
+    )
+
+
+@app.get("/api/strategies")
+def strategies_read() -> dict:
+    data, model, strategy_set = _current_strategy_set()
+    return {
+        "path": data["path"],
+        "global_lines": strategy_set.global_lines,
+        "strategies": _strategy_items(strategy_set),
+        "ports": _ports_from_model(model),
+        "validation_available": dry_run.available,
+    }
+
+
+@app.post("/api/strategies/validate")
+def strategies_validate(payload: StrategiesValidatePayload) -> dict:
+    if not payload.strategies:
+        raise HTTPException(
+            status_code=400, detail="Нужна хотя бы одна стратегия"
+        )
+    _, _, current = _current_strategy_set()
+    candidate = _build_strategy_set(
+        payload.global_lines, payload.strategies, current
+    )
+    try:
+        validate_global_lines(candidate.global_lines)
+        strategy_text = serialize_strategy_set(
+            StrategySet(global_lines=[], strategies=candidate.strategies)
+        )
+    except StrategyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        return dry_run.validate(
+            candidate.global_lines, strategy_text.splitlines()
+        )
+    except DryRunError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/strategies")
+def strategies_write(payload: StrategiesPayload) -> dict:
+    if not payload.strategies:
+        raise HTTPException(
+            status_code=400, detail="Нужна хотя бы одна стратегия"
+        )
+
+    data, model, current = _current_strategy_set()
+    candidate = _build_strategy_set(
+        payload.global_lines, payload.strategies, current
+    )
+
+    try:
+        validate_global_lines(candidate.global_lines)
+        option_text = serialize_strategy_set(candidate)
+        strategy_text = serialize_strategy_set(
+            StrategySet(global_lines=[], strategies=candidate.strategies)
+        )
+    except StrategyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    validation = {"ok": True, "skipped": True, "output": ""}
+    if payload.validate:
+        try:
+            validation = dry_run.validate(
+                candidate.global_lines, strategy_text.splitlines()
+            )
+        except DryRunError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updates: dict[str, dict] = {
+        "NFQWS2_OPT": {"value": option_text, "enabled": True}
+    }
+    ports_input = payload.ports or {}
+    for key, param in (
+        ("tcp", "NFQWS2_PORTS_TCP"),
+        ("udp", "NFQWS2_PORTS_UDP"),
+    ):
+        if key not in ports_input:
+            continue
+        entry = model.by_name.get(param)
+        if entry is None:
+            continue
+        try:
+            if payload.merge_ports:
+                value = merge_ports(
+                    entry.value, str(ports_input.get(key) or "")
+                )
+            else:
+                value = str(ports_input.get(key) or "")
+        except StrategyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updates[param] = {"value": value, "enabled": True}
+
+    new_config = model.apply(updates)
+    changed = new_config != data["content"]
+    if changed:
+        try:
+            result = config_store.write(new_config)
+        except ConfigNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        result = data
+
+    model_after = ConfigModel(result["content"])
+    entry_after = model_after.by_name.get("NFQWS2_OPT")
+    strategy_set_after = (
+        parse_strategy_options(entry_after.value)
+        if entry_after
+        else StrategySet()
+    )
+    response: dict = {
+        "ok": True,
+        "changed": changed,
+        "path": result["path"],
+        "global_lines": strategy_set_after.global_lines,
+        "strategies": _strategy_items(strategy_set_after),
+        "ports": _ports_from_model(model_after),
+        "validation": validation,
+    }
+    if changed:
+        response["size"] = result.get("size")
+        response["mtime"] = result.get("mtime")
+    if payload.restart and changed:
+        try:
+            response["status"] = control.action("restart")
+        except ControlError as exc:
+            response["restart_error"] = str(exc)
+    return response
+
+
+@app.post("/api/presets/convert")
+async def preset_convert(file: UploadFile = File(...)) -> dict:
+    try:
+        payload = await file.read()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Не удалось прочитать файл: {exc}"
+        ) from exc
+    try:
+        return convert_preset(payload, file.filename or "preset.txt")
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

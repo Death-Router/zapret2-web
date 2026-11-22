@@ -99,7 +99,10 @@ class ServiceControl:
         raise ControlError("mock-режим не выполняет команды")
 
     def _run(
-        self, args: list[str], tool: str = "systemctl"
+        self,
+        args: list[str],
+        tool: str = "systemctl",
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         cmd = self._host_prefix(tool) + args
         try:
@@ -107,15 +110,24 @@ class ServiceControl:
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=self.settings.timeout,
+                timeout=timeout or self.settings.timeout,
                 check=False,
             )
         except FileNotFoundError as exc:
             raise ControlError(f"Не найден исполняемый файл: {cmd[0]}") from exc
         except subprocess.TimeoutExpired as exc:
             raise ControlError(
-                f"Команда не завершилась за {self.settings.timeout:g} с"
+                f"Команда не завершилась за {timeout or self.settings.timeout:g} с"
             ) from exc
+
+    def run_host(
+        self,
+        tool: str,
+        args: list[str],
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Запустить произвольный бинарник на хосте (через nsenter)."""
+        return self._run(args, tool=tool, timeout=timeout)
 
     # --- публичное API ----------------------------------------------------
 

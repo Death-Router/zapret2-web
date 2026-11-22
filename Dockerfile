@@ -5,8 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 # util-linux даёт nsenter — через него управляем systemd хоста.
+# bash/mawk нужны конвертеру виндовых пресетов.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends util-linux \
+ && apt-get install -y --no-install-recommends util-linux bash mawk \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -15,6 +16,10 @@ COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
 COPY app ./app
+COPY tools ./tools
+
+# Конвертер пресетов обращается к /share/zapret/... как на хосте.
+RUN ln -sfn /host/share /share
 
 EXPOSE 8080
 

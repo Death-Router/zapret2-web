@@ -148,6 +148,20 @@
   .btn.start:hover:not(:disabled) { border-color: rgba(63,185,80,.6); background: rgba(63,185,80,.12); }
   .btn.stop:hover:not(:disabled) { border-color: rgba(248,81,73,.6); background: rgba(248,81,73,.12); }
   .btn.restart:hover:not(:disabled) { border-color: rgba(210,153,34,.6); background: rgba(210,153,34,.12); }
+  .btn.apply {
+    border-color: rgba(88,166,255,.55);
+    background: rgba(88,166,255,.16);
+    color: #cfe6ff;
+  }
+  .btn.apply:hover:not(:disabled) {
+    border-color: rgba(88,166,255,.85);
+    background: rgba(88,166,255,.24);
+  }
+  .btn.apply:disabled {
+    border-color: var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+  }
 
   .log {
     margin-top: 20px;
@@ -546,8 +560,8 @@
       <span class="hint" id="schema-status"></span>
       <a class="hint" id="schema-source" href="https://github.com/bol-van/zapret2/blob/master/config.default" target="_blank" rel="noopener">описания в репозитории</a>
       <button class="btn small" id="btn-schema-reset">Сбросить</button>
-      <button class="btn small start" id="btn-schema-save" disabled>Сохранить</button>
-      <button class="btn small restart" id="btn-schema-save-restart" disabled>Сохранить и перезапустить</button>
+      <button class="btn small" id="btn-schema-save" disabled>Сохранить</button>
+      <button class="btn small apply" id="btn-schema-apply" disabled title="Сохранить конфиг и перезапустить zapret2">Применить</button>
     </div>
   </div>
 </div>
@@ -821,7 +835,7 @@
     $("schema-status").textContent =
       extra || (count ? "изменено параметров: " + count : "изменений нет");
     $("btn-schema-save").disabled = count === 0;
-    $("btn-schema-save-restart").disabled = count === 0;
+    $("btn-schema-apply").disabled = count === 0;
   }
 
   function schemaGroups() {
@@ -1034,7 +1048,7 @@
     if (!Object.keys(updates).length) return;
     $("schema-status").textContent = "сохранение…";
     $("btn-schema-save").disabled = true;
-    $("btn-schema-save-restart").disabled = true;
+    $("btn-schema-apply").disabled = true;
     try {
       const data = await api("/api/config/values", {
         method: "PUT",
@@ -1050,7 +1064,7 @@
       }
       await loadSchema(true);
       await loadConfig();
-      updateSchemaStatus(restart ? "сохранено и перезапущено" : "сохранено");
+      updateSchemaStatus(restart ? "применено" : "сохранено");
     } catch (error) {
       $("schema-status").textContent = "ошибка: " + error.message;
       log("Параметры: " + error.message, "err");
@@ -1073,7 +1087,7 @@
     updateSchemaStatus("изменения сброшены");
   });
   $("btn-schema-save").addEventListener("click", () => saveSchema(false));
-  $("btn-schema-save-restart").addEventListener("click", () => saveSchema(true));
+  $("btn-schema-apply").addEventListener("click", () => saveSchema(true));
   $("schema-modal").addEventListener("click", (event) => {
     if (event.target === $("schema-modal")) closeSchemaModal();
   });

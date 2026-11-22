@@ -1,12 +1,17 @@
-"""Конвертация виндовых пресетов winws2 в опции nfqws2."""
+"""Пресеты zapret2: конвертация, импорт ZIP, ассеты и метаданные."""
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import os
 import re
 import subprocess
 import tempfile
-from pathlib import Path
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 
 from app.strategies import StrategyError, parse_strategy_options
 
@@ -18,16 +23,230 @@ CONVERTER = (
     / "tools"
     / "winws2-to-nfqws2.sh"
 )
-DATA_ROOT = os.getenv("ZAPRET_DATA_ROOT", "/var/lib/zapret2")
+DATA_ROOT = Path(os.getenv("ZAPRET_DATA_ROOT", "/var/lib/zapret2"))
+PRESETS_DIR = DATA_ROOT / "presets"
+MANAGED_DIR = DATA_ROOT / "managed"
+STATE_FILE = MANAGED_DIR / "state.json"
+
 MAX_PRESET_BYTES = 2_000_000
+MAX_ZIP_BYTES = 100 * 1024 * 1024
+MAX_ZIP_FILES = 10_000
+KINDS = ("lua", "bin", "lists")
 
 _PORT_RE = re.compile(
     r"^#\s*NFQWS2_PORTS_(TCP|UDP)=(\S+)\s*$", re.MULTILINE
 )
+_REF_PATTERNS = [
+    (re.compile(r"--lua-init=@([^\s]+)"), "lua"),
+    (re.compile(r"--blob=[^:\s]+:@([^\s]+)"), "bin"),
+    (re.compile(r"--wf-raw-part=@([^\s]+)"), "windivert"),
+]
+_LIST_OPT_RE = re.compile(r"(--(?:hostlist|ipset)[a-z-]*)=([^\s]+)")
+_NAME_RE = re.compile(r"^[^\x00/\\]{1,120}$")
 
 
 class PresetError(RuntimeError):
-    """Не удалось сконвертировать пресет."""
+    """Ошибка работы с пресетом."""
+
+
+class PresetNotFound(PresetError):
+    """Пресет не найден."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except OSError as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise PresetError(f"Не удалось записать {path}: {exc}") from exc
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    _atomic_write_text(
+        path, json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    )
+
+
+def _safe_name(name: str) -> str:
+    value = (name or "").strip()
+    if not value or not _NAME_RE.match(value) or value in (".", ".."):
+        raise PresetError(f"Некорректное имя пресета: {name!r}")
+    return value
+
+
+def preset_path(name: str) -> Path:
+    safe = _safe_name(name)
+    path = PRESETS_DIR / f"{safe}.txt"
+    try:
+        if path.resolve().parent != PRESETS_DIR.resolve():
+            raise PresetError("Путь пресета выходит за пределы каталога")
+    except OSError:
+        pass
+    return path
+
+
+def meta_path(name: str) -> Path:
+    return PRESETS_DIR / f"{_safe_name(name)}.json"
+
+
+def _read_meta(name: str) -> dict:
+    try:
+        return json.loads(meta_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_meta(name: str, data: dict) -> None:
+    try:
+        _atomic_write_json(meta_path(name), data)
+    except PresetError:
+        pass
+
+
+def get_active() -> str | None:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8")).get("active")
+    except (OSError, ValueError):
+        return None
+
+
+def set_active(name: str) -> None:
+    MANAGED_DIR.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(
+        STATE_FILE, {"active": _safe_name(name), "updated_at": _now()}
+    )
+
+
+def clear_active() -> None:
+    try:
+        STATE_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _split_ref(raw: str, default_kind: str) -> tuple[str, str] | None:
+    value = raw.strip().strip('"').replace("\\", "/")
+    if not value or value.startswith("$") or "://" in value:
+        return None
+    value = value.lstrip("./")
+    parts = [part for part in value.split("/") if part and part != "."]
+    if not parts:
+        return None
+    lowered = [part.lower() for part in parts]
+
+    for kind in ("lua", "bin", "lists", "windivert.filter"):
+        if kind in lowered:
+            index = len(lowered) - 1 - lowered[::-1].index(kind)
+            rel = "/".join(parts[index + 1 :])
+            if not rel:
+                return None
+            if kind == "windivert.filter":
+                return "windivert", rel
+            return kind, rel
+
+    if default_kind == "windivert":
+        return "windivert", value
+    if default_kind in KINDS:
+        if value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+            return None
+        if (
+            default_kind == "lists"
+            and "/" not in value
+            and not lowered[-1].endswith((".txt", ".list", ".gz"))
+        ):
+            return None
+        return default_kind, value
+    return None
+
+
+def asset_refs(text: str) -> list[dict]:
+    seen: set[str] = set()
+    refs: list[dict] = []
+
+    def add(raw: str, default_kind: str) -> None:
+        if raw in seen:
+            return
+        split = _split_ref(raw, default_kind)
+        if split is None:
+            return
+        seen.add(raw)
+        kind, rel = split
+        refs.append({"raw": raw, "kind": kind, "rel": rel})
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        for pattern, default_kind in _REF_PATTERNS:
+            for match in pattern.finditer(stripped):
+                add(match.group(1).strip().strip('"'), default_kind)
+        for match in _LIST_OPT_RE.finditer(stripped):
+            option = match.group(1)
+            if option.endswith("-domains") or option.endswith("-ip"):
+                continue
+            add(match.group(2).strip().strip('"'), "lists")
+    return refs
+
+
+def check_assets(text: str) -> list[str]:
+    missing: list[str] = []
+    for ref in asset_refs(text):
+        if ref["kind"] == "windivert":
+            continue
+        target = DATA_ROOT / ref["kind"] / ref["rel"]
+        if target.exists():
+            continue
+        raw_path = Path(ref["raw"])
+        if raw_path.is_absolute() and raw_path.exists():
+            continue
+        missing.append(f"{ref['kind']}/{ref['rel']}")
+    return missing
+
+
+def asset_details(text: str) -> list[dict]:
+    details: list[dict] = []
+    for ref in asset_refs(text):
+        target = DATA_ROOT / ref["kind"] / ref["rel"]
+        details.append(
+            {
+                "kind": ref["kind"],
+                "rel": ref["rel"],
+                "path": str(target)
+                if ref["kind"] != "windivert"
+                else ref["raw"],
+                "exists": ref["kind"] == "windivert" or target.exists(),
+            }
+        )
+    return details
+
+
+def _count_strategies(text: str) -> int:
+    try:
+        return len(parse_strategy_options(text).strategies)
+    except StrategyError:
+        return max(1, text.count("--new") + 1)
 
 
 def _safe_filename(filename: str) -> str:
@@ -64,7 +283,14 @@ def convert_preset(data: bytes, filename: str) -> dict:
         source.write_text(text, encoding="utf-8")
         try:
             proc = subprocess.run(
-                ["bash", str(CONVERTER), "-e", DATA_ROOT, str(source), "active"],
+                [
+                    "bash",
+                    str(CONVERTER),
+                    "-e",
+                    str(DATA_ROOT),
+                    str(source),
+                    "active",
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -109,3 +335,313 @@ def convert_preset(data: bytes, filename: str) -> dict:
             "ports": _extract_ports(report),
             "report": report[-12000:],
         }
+
+
+def list_presets() -> list[dict]:
+    active = get_active()
+    items: list[dict] = []
+    if not PRESETS_DIR.exists():
+        return items
+    for path in sorted(PRESETS_DIR.glob("*.txt"), key=lambda p: p.name.lower()):
+        name = path.stem
+        try:
+            text = path.read_text(encoding="utf-8")
+            stat = path.stat()
+            missing = check_assets(text)
+            meta = _read_meta(name)
+            items.append(
+                {
+                    "name": name,
+                    "file": path.name,
+                    "strategies": _count_strategies(text),
+                    "assets_ok": not missing,
+                    "missing": missing,
+                    "mtime": datetime.fromtimestamp(
+                        stat.st_mtime
+                    ).isoformat(timespec="seconds"),
+                    "size": stat.st_size,
+                    "active": name == active,
+                    "imported_at": meta.get("imported_at"),
+                }
+            )
+        except (OSError, UnicodeDecodeError):
+            continue
+    return items
+
+
+def read_preset(name: str) -> dict:
+    path = preset_path(name)
+    try:
+        text = path.read_text(encoding="utf-8")
+        stat = path.stat()
+    except FileNotFoundError as exc:
+        raise PresetNotFound(f"Пресет не найден: {name}") from exc
+    return {
+        "name": _safe_name(name),
+        "content": text,
+        "strategies": _count_strategies(text),
+        "assets": asset_details(text),
+        "missing": check_assets(text),
+        "mtime": datetime.fromtimestamp(stat.st_mtime).isoformat(
+            timespec="seconds"
+        ),
+        "size": stat.st_size,
+        "active": get_active() == name,
+        "meta": _read_meta(name),
+    }
+
+
+def save_preset(name: str, content: str) -> dict:
+    if "\x00" in content:
+        raise PresetError("Пресет содержит нулевые байты")
+    data = content.encode("utf-8")
+    if len(data) > MAX_PRESET_BYTES:
+        raise PresetError("Пресет слишком большой")
+    if not content.strip():
+        raise PresetError("Пресет пуст")
+    path = preset_path(name)
+    _atomic_write_text(path, content)
+    meta = _read_meta(name)
+    meta.update({"updated_at": _now()})
+    _write_meta(name, meta)
+    return read_preset(name)
+
+
+def delete_preset(name: str) -> None:
+    path = preset_path(name)
+    if not path.exists():
+        raise PresetNotFound(f"Пресет не найден: {name}")
+    path.unlink()
+    try:
+        meta_path(name).unlink()
+    except OSError:
+        pass
+    if get_active() == name:
+        clear_active()
+
+
+def copy_preset(name: str, new_name: str) -> dict:
+    source = preset_path(name)
+    if not source.exists():
+        raise PresetNotFound(f"Пресет не найден: {name}")
+    target = preset_path(new_name)
+    if target.exists():
+        raise PresetError(f"Пресет уже существует: {new_name}")
+    text = source.read_text(encoding="utf-8")
+    _atomic_write_text(target, text)
+    meta = _read_meta(name)
+    meta.update({"copied_from": name, "imported_at": _now()})
+    _write_meta(new_name, meta)
+    return read_preset(new_name)
+
+
+def _zip_parts(name: str) -> list[str]:
+    normalized = name.replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or any(part in ("..", "") for part in path.parts):
+        raise PresetError(f"Недопустимый путь в ZIP: {name}")
+    if path.parts and re.match(r"^[A-Za-z]:$", path.parts[0]):
+        raise PresetError(
+            "ZIP содержит диск Windows (C:). Запакуйте содержимое папки, а не диск."
+        )
+    return list(path.parts)
+
+
+def _read_zip(data: bytes) -> tuple[dict[str, str], dict[tuple[str, str], bytes]]:
+    if len(data) > MAX_ZIP_BYTES:
+        raise PresetError("ZIP слишком большой (максимум 100 МБ)")
+    presets: dict[str, str] = {}
+    assets: dict[tuple[str, str], bytes] = {}
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise PresetError("Файл не является корректным ZIP") from exc
+
+    total = 0
+    count = 0
+    with archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            count += 1
+            if count > MAX_ZIP_FILES:
+                raise PresetError("Слишком много файлов в ZIP")
+            total += info.file_size
+            if total > MAX_ZIP_BYTES:
+                raise PresetError("Распакованный ZIP слишком большой")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise PresetError("Симлинки в ZIP не поддерживаются")
+
+            parts = _zip_parts(info.filename)
+            lowered = [part.lower() for part in parts]
+
+            preset_index = None
+            if "presets" in lowered:
+                preset_index = (
+                    len(lowered) - 1 - lowered[::-1].index("presets")
+                )
+            if preset_index is not None:
+                rel = "/".join(parts[preset_index + 1 :])
+                if rel.lower().endswith(".txt"):
+                    try:
+                        presets[rel] = archive.read(info).decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        raise PresetError(
+                            f"Пресет {rel} не в UTF-8"
+                        ) from exc
+                continue
+
+            for kind in KINDS:
+                if kind in lowered:
+                    index = len(lowered) - 1 - lowered[::-1].index(kind)
+                    rel = "/".join(parts[index + 1 :])
+                    if rel:
+                        assets[(kind, rel)] = archive.read(info)
+                    break
+            else:
+                if parts and parts[-1].lower().endswith(".txt"):
+                    try:
+                        presets["/".join(parts)] = archive.read(info).decode(
+                            "utf-8"
+                        )
+                    except UnicodeDecodeError:
+                        pass
+
+    if not presets:
+        raise PresetError(
+            "В ZIP не найдено ни одного пресета (ожидается presets/*.txt)"
+        )
+    return presets, assets
+
+
+def _find_asset(
+    assets: dict[tuple[str, str], bytes], kind: str, rel: str
+) -> bytes | None:
+    exact = assets.get((kind, rel))
+    if exact is not None:
+        return exact
+    basename = PurePosixPath(rel).name.lower()
+    matches = [
+        data
+        for (asset_kind, asset_rel), data in assets.items()
+        if asset_kind == kind and PurePosixPath(asset_rel).name.lower() == basename
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _unique_name(name: str, used: set[str]) -> str:
+    candidate = name
+    counter = 2
+    while candidate in used or preset_path(candidate).exists():
+        candidate = f"{name}-{counter}"
+        counter += 1
+    return candidate
+
+
+def _import_one(
+    name: str,
+    text: str,
+    assets: dict[tuple[str, str], bytes],
+    overwrite: bool,
+    source: str,
+) -> dict:
+    refs = asset_refs(text)
+    missing: list[str] = []
+    copied: list[str] = []
+    slug = _safe_name(name)
+    rewritten = text
+
+    for ref in refs:
+        if ref["kind"] == "windivert":
+            continue
+        source_data = _find_asset(assets, ref["kind"], ref["rel"])
+        target = DATA_ROOT / ref["kind"] / ref["rel"]
+
+        if source_data is None:
+            if target.exists():
+                final = target
+            else:
+                missing.append(f"{ref['kind']}/{ref['rel']}")
+                continue
+        else:
+            if target.exists():
+                try:
+                    same = _sha256(target.read_bytes()) == _sha256(source_data)
+                except OSError:
+                    same = False
+                if not same:
+                    target = (
+                        DATA_ROOT
+                        / ref["kind"]
+                        / "_presets"
+                        / slug
+                        / ref["rel"]
+                    )
+            _atomic_write_bytes(target, source_data)
+            copied.append(str(target))
+
+        final_text = str(target)
+        if ref["raw"] != final_text:
+            rewritten = rewritten.replace(ref["raw"], final_text)
+
+    if missing:
+        raise PresetError(
+            "Не хватает файлов: " + ", ".join(sorted(set(missing))[:20])
+        )
+
+    path = preset_path(name)
+    if path.exists() and not overwrite:
+        raise PresetError("Пресет уже существует (включите перезапись)")
+
+    _atomic_write_text(path, rewritten)
+    _write_meta(
+        name,
+        {
+            "name": name,
+            "source": source,
+            "imported_at": _now(),
+            "assets_copied": sorted(set(copied)),
+            "missing": [],
+            "strategies": _count_strategies(rewritten),
+        },
+    )
+    return {
+        "name": name,
+        "assets_copied": len(set(copied)),
+        "strategies": _count_strategies(rewritten),
+    }
+
+
+def import_zip(data: bytes, overwrite: bool = False) -> dict:
+    presets, assets = _read_zip(data)
+    imported: list[dict] = []
+    skipped: list[dict] = []
+    errors: list[dict] = []
+    used: set[str] = set()
+
+    for rel, text in sorted(presets.items(), key=lambda item: item[0].lower()):
+        base = PurePosixPath(rel).stem.strip() or "preset"
+        try:
+            name = _unique_name(_safe_name(base), used)
+            used.add(name)
+            result = _import_one(name, text, assets, overwrite, rel)
+            imported.append(result)
+        except PresetError as exc:
+            message = str(exc)
+            if "уже существует" in message:
+                skipped.append({"preset": base, "reason": message})
+            else:
+                errors.append({"preset": base, "error": message})
+
+    return {
+        "imported": imported,
+        "skipped": skipped,
+        "errors": errors,
+        "assets_copied": sum(
+            item.get("assets_copied", 0) for item in imported
+        ),
+    }

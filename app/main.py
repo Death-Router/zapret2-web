@@ -10,15 +10,29 @@ import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config_model import ConfigModel
 from app.config_schema import GROUPS, SchemaError, param_meta, validate_value
 from app.config_store import ConfigError, ConfigNotFound, ConfigStore
 from app.control import ALLOWED_ACTIONS, ControlError, ServiceControl, Settings
-from app.presets import PresetError, convert_preset
+from app.presets import (
+    DATA_ROOT,
+    PresetError,
+    PresetNotFound,
+    clear_active as clear_active_preset,
+    convert_preset,
+    copy_preset,
+    delete_preset,
+    get_active as get_active_preset,
+    import_zip,
+    list_presets,
+    read_preset,
+    save_preset,
+    set_active as set_active_preset,
+)
 from app.strategies import (
     Strategy,
     StrategyError,
@@ -67,12 +81,14 @@ class StrategyItem(BaseModel):
 
 
 class StrategiesPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     global_lines: list[str] | None = None
     strategies: list[StrategyItem]
     ports: dict[str, str] | None = None
     merge_ports: bool = True
     restart: bool = False
-    validate: bool = True
+    validate_options: bool = Field(default=True, alias="validate")
 
 
 class StrategiesValidatePayload(BaseModel):
@@ -82,6 +98,24 @@ class StrategiesValidatePayload(BaseModel):
 
 class UpdatePayload(BaseModel):
     restart: bool = True
+
+
+class PresetNamePayload(BaseModel):
+    name: str
+
+
+class PresetCopyPayload(BaseModel):
+    name: str
+    new_name: str
+
+
+class PresetContentPayload(BaseModel):
+    content: str
+
+
+class PresetApplyPayload(BaseModel):
+    name: str
+    restart: bool = False
 
 
 @asynccontextmanager
@@ -97,7 +131,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.5.0", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:
@@ -468,16 +502,24 @@ def strategies_validate(payload: StrategiesValidatePayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.put("/api/strategies")
-def strategies_write(payload: StrategiesPayload) -> dict:
-    if not payload.strategies:
+def _apply_strategy_set(
+    global_lines: list[str],
+    strategies: list[Strategy],
+    ports: dict[str, str] | None,
+    merge_ports_enabled: bool,
+    restart: bool,
+    validate: bool,
+    validate_lua: bool = False,
+    active_preset: str | None = None,
+) -> dict:
+    if not strategies:
         raise HTTPException(
             status_code=400, detail="Нужна хотя бы одна стратегия"
         )
 
-    data, model, current = _current_strategy_set()
-    candidate = _build_strategy_set(
-        payload.global_lines, payload.strategies, current
+    data, model, _ = _current_strategy_set()
+    candidate = StrategySet(
+        global_lines=list(global_lines), strategies=list(strategies)
     )
 
     try:
@@ -490,7 +532,7 @@ def strategies_write(payload: StrategiesPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     validation = {"ok": True, "skipped": True, "output": ""}
-    if payload.validate:
+    if validate:
         try:
             validation = dry_run.validate(
                 candidate.global_lines, strategy_text.splitlines()
@@ -498,10 +540,19 @@ def strategies_write(payload: StrategiesPayload) -> dict:
         except DryRunError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    validation_lua = {"ok": True, "skipped": True, "output": ""}
+    if validate_lua:
+        try:
+            validation_lua = dry_run.validate_lua(candidate.global_lines)
+        except DryRunError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Lua init: {exc}"
+            ) from exc
+
     updates: dict[str, dict] = {
         "NFQWS2_OPT": {"value": option_text, "enabled": True}
     }
-    ports_input = payload.ports or {}
+    ports_input = ports or {}
     for key, param in (
         ("tcp", "NFQWS2_PORTS_TCP"),
         ("udp", "NFQWS2_PORTS_UDP"),
@@ -512,7 +563,7 @@ def strategies_write(payload: StrategiesPayload) -> dict:
         if entry is None:
             continue
         try:
-            if payload.merge_ports:
+            if merge_ports_enabled:
                 value = merge_ports(
                     entry.value, str(ports_input.get(key) or "")
                 )
@@ -534,6 +585,11 @@ def strategies_write(payload: StrategiesPayload) -> dict:
     else:
         result = data
 
+    if active_preset is not None:
+        set_active_preset(active_preset)
+    elif changed:
+        clear_active_preset()
+
     model_after = ConfigModel(result["content"])
     entry_after = model_after.by_name.get("NFQWS2_OPT")
     strategy_set_after = (
@@ -549,16 +605,40 @@ def strategies_write(payload: StrategiesPayload) -> dict:
         "strategies": _strategy_items(strategy_set_after),
         "ports": _ports_from_model(model_after),
         "validation": validation,
+        "validation_lua": validation_lua,
     }
     if changed:
         response["size"] = result.get("size")
         response["mtime"] = result.get("mtime")
-    if payload.restart and changed:
+    if restart and changed:
         try:
             response["status"] = control.action("restart")
         except ControlError as exc:
             response["restart_error"] = str(exc)
     return response
+
+
+@app.put("/api/strategies")
+def strategies_write(payload: StrategiesPayload) -> dict:
+    _, _, current = _current_strategy_set()
+    global_lines = (
+        current.global_lines
+        if payload.global_lines is None
+        else list(payload.global_lines)
+    )
+    return _apply_strategy_set(
+        global_lines,
+        [
+            Strategy(item.name, list(item.lines))
+            for item in payload.strategies
+        ],
+        payload.ports,
+        payload.merge_ports,
+        payload.restart,
+        payload.validate_options,
+        validate_lua=False,
+        active_preset=None,
+    )
 
 
 @app.post("/api/presets/convert")
@@ -573,3 +653,149 @@ async def preset_convert(file: UploadFile = File(...)) -> dict:
         return convert_preset(payload, file.filename or "preset.txt")
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _preview_preset(name: str) -> dict:
+    try:
+        info = read_preset(name)
+    except PresetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if info["missing"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Не хватает файлов: "
+            + ", ".join(info["missing"][:20]),
+        )
+
+    try:
+        converted = convert_preset(info["content"].encode("utf-8"), name)
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    candidate = StrategySet(
+        global_lines=converted["global_lines"],
+        strategies=[
+            Strategy(item["name"], item["lines"])
+            for item in converted["strategies"]
+        ],
+    )
+    try:
+        strategy_text = serialize_strategy_set(
+            StrategySet(global_lines=[], strategies=candidate.strategies)
+        )
+    except StrategyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        dry = dry_run.validate(
+            candidate.global_lines, strategy_text.splitlines()
+        )
+        lua = dry_run.validate_lua(candidate.global_lines)
+    except DryRunError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        **converted,
+        "missing": info["missing"],
+        "validation": dry,
+        "validation_lua": lua,
+    }
+
+
+@app.get("/api/presets")
+def presets_list() -> dict:
+    return {
+        "presets": list_presets(),
+        "active": get_active_preset(),
+        "data_root": str(DATA_ROOT),
+    }
+
+
+@app.get("/api/presets/{name}")
+def preset_read(name: str) -> dict:
+    try:
+        return read_preset(name)
+    except PresetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/presets/{name}")
+def preset_save(name: str, payload: PresetContentPayload) -> dict:
+    try:
+        return save_preset(name, payload.content)
+    except PresetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/presets/{name}")
+def preset_delete(name: str) -> dict:
+    try:
+        delete_preset(name)
+        return {"ok": True, "deleted": name}
+    except PresetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/presets/copy")
+def preset_copy(payload: PresetCopyPayload) -> dict:
+    try:
+        return copy_preset(payload.name, payload.new_name)
+    except PresetNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/presets/import")
+async def preset_import(
+    file: UploadFile = File(...), overwrite: bool = Form(False)
+) -> dict:
+    try:
+        data = await file.read()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Не удалось прочитать ZIP: {exc}"
+        ) from exc
+    try:
+        return import_zip(data, overwrite)
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/presets/preview")
+def preset_preview(payload: PresetNamePayload) -> dict:
+    return _preview_preset(payload.name)
+
+
+@app.post("/api/presets/apply")
+def preset_apply(payload: PresetApplyPayload) -> dict:
+    preview = _preview_preset(payload.name)
+    strategies = [
+        Strategy(item["name"], item["lines"])
+        for item in preview["strategies"]
+    ]
+    result = _apply_strategy_set(
+        preview["global_lines"],
+        strategies,
+        preview["ports"],
+        True,
+        payload.restart,
+        True,
+        validate_lua=True,
+        active_preset=payload.name,
+    )
+    return {
+        "preset": payload.name,
+        "filename": preview.get("filename"),
+        "report": preview.get("report"),
+        **result,
+    }

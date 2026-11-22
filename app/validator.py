@@ -1,4 +1,4 @@
-"""Проверка опций nfqws2 через --dry-run на хосте."""
+"""Проверка опций nfqws2 на хосте: dry-run и инициализация Lua."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from app.control import ControlError, ServiceControl
 
 
 class DryRunError(RuntimeError):
-    """nfqws2 --dry-run отклонил опции."""
+    """nfqws2 отклонил опции или Lua-инициализацию."""
 
 
 class DryRunValidator:
@@ -35,27 +35,13 @@ class DryRunValidator:
     def available(self) -> bool:
         return self.control.mode == "nsenter"
 
-    def validate(
-        self, global_lines: list[str], option_lines: list[str]
-    ) -> dict:
-        if not self.available:
-            return {
-                "ok": True,
-                "skipped": True,
-                "output": "dry-run недоступен в текущем режиме",
-            }
-
-        lines = ["--dry-run", "--qnum=9999"]
+    def _base(self, global_lines: list[str]) -> list[str]:
+        lines = ["--qnum=9999"]
         if not any(self.lib_path in line for line in global_lines):
             lines.append(f"--lua-init=@{self.lib_path}")
+        return lines
 
-        # --name=... содержит пробелы, а файловый парсер nfqws2 режет по ним.
-        for line in list(global_lines) + list(option_lines):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("--name="):
-                continue
-            lines.append(stripped)
-
+    def _run_options(self, lines: list[str], label: str) -> dict:
         content = "\n".join(lines) + "\n"
         container_tmp = f"{self.host_root}{self.host_tmp}"
         try:
@@ -94,11 +80,12 @@ class DryRunValidator:
             if proc.returncode != 0:
                 raise DryRunError(
                     output[-4000:]
-                    or f"nfqws2 --dry-run завершился с кодом {proc.returncode}"
+                    or f"{label} завершился с кодом {proc.returncode}"
                 )
             return {
                 "ok": True,
                 "skipped": False,
+                "label": label,
                 "output": output[-4000:],
             }
         except ControlError as exc:
@@ -108,3 +95,40 @@ class DryRunValidator:
                 os.unlink(path)
             except OSError:
                 pass
+
+    def validate(
+        self, global_lines: list[str], option_lines: list[str]
+    ) -> dict:
+        if not self.available:
+            return {
+                "ok": True,
+                "skipped": True,
+                "label": "dry-run",
+                "output": "dry-run недоступен в текущем режиме",
+            }
+
+        lines = ["--dry-run", *self._base(global_lines)]
+        # --name=... содержит пробелы, а файловый парсер nfqws2 режет по ним.
+        for line in list(global_lines) + list(option_lines):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("--name="):
+                continue
+            lines.append(stripped)
+        return self._run_options(lines, "nfqws2 --dry-run")
+
+    def validate_lua(self, global_lines: list[str]) -> dict:
+        if not self.available:
+            return {
+                "ok": True,
+                "skipped": True,
+                "label": "lua-init",
+                "output": "Lua-проверка недоступна в текущем режиме",
+            }
+
+        lines = ["--intercept=0", *self._base(global_lines)]
+        for line in global_lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("--name="):
+                continue
+            lines.append(stripped)
+        return self._run_options(lines, "nfqws2 --intercept=0 (Lua init)")

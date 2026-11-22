@@ -509,6 +509,11 @@
     border-color: rgba(210,153,34,.3);
     color: #e3b341;
   }
+  .pill.red {
+    background: rgba(248,81,73,.1);
+    border-color: rgba(248,81,73,.3);
+    color: #ff7b72;
+  }
   .strategy-actions { display: flex; gap: 4px; flex: none; }
   .icon-btn.mini { width: 28px; height: 28px; font-size: 12px; border-radius: 8px; }
   .strategy-empty { color: var(--muted); text-align: center; padding: 30px 10px; }
@@ -635,6 +640,7 @@
     <div class="toolbar">
       <button class="btn start" id="btn-open-schema">⚙ Графический редактор</button>
       <button class="btn" id="btn-open-strategies">☰ Стратегии <span id="strategy-count-badge"></span></button>
+      <button class="btn" id="btn-open-presets">▤ Пресеты <span id="preset-count-badge"></span></button>
       <span class="hint">Все параметры по группам, с подсказками и описаниями из config.default</span>
     </div>
 
@@ -658,7 +664,7 @@
     </details>
   </section>
 
-  <footer>zapret2 web control · v0.4.0</footer>
+  <footer>zapret2 web control · v0.5.0</footer>
 </main>
 
 <div class="modal hidden" id="strategy-modal" role="dialog" aria-modal="true" aria-labelledby="strategy-title">
@@ -686,6 +692,34 @@
       <button class="btn small" id="btn-strategy-reload">Отменить</button>
       <button class="btn small" id="btn-strategy-save" disabled>Сохранить</button>
       <button class="btn small apply" id="btn-strategy-apply" disabled title="Сохранить стратегии и перезапустить zapret2">Применить</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="preset-modal" role="dialog" aria-modal="true" aria-labelledby="preset-title">
+  <div class="modal-card strategy-card">
+    <div class="modal-head">
+      <div>
+        <h2 id="preset-title">Пресеты zapret2</h2>
+        <p class="subtitle" id="preset-subtitle">—</p>
+      </div>
+      <button class="icon-btn" id="btn-preset-close" title="Закрыть">✕</button>
+    </div>
+
+    <div class="strategy-toolbar" id="preset-toolbar">
+      <input type="search" id="preset-search" placeholder="Поиск пресета…" />
+      <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
+      <button class="btn small" id="btn-preset-import">⬆ Импорт ZIP</button>
+      <input type="file" id="preset-file" accept=".zip,application/zip" hidden />
+      <span class="hint" id="preset-toolbar-status"></span>
+    </div>
+
+    <div class="modal-body" id="preset-body">загрузка…</div>
+
+    <div class="modal-foot">
+      <span class="hint" id="preset-status"></span>
+      <button class="btn small" id="btn-preset-reload">Обновить</button>
+      <button class="btn small" id="btn-preset-close-foot">Закрыть</button>
     </div>
   </div>
 </div>
@@ -1953,6 +1987,520 @@
       !$("strategy-modal").classList.contains("hidden")
     ) {
       closeStrategyModal();
+    }
+  });
+
+  // --- пресеты ---------------------------------------------------------
+
+  let presetData = { presets: [], active: null, data_root: "" };
+  let presetView = "list";
+  let presetFilter = "";
+  let presetBusy = false;
+  let presetPreview = null;
+  let presetEditName = null;
+  let presetEditOriginal = "";
+
+  function setPresetStatus(text) {
+    $("preset-status").textContent = text;
+  }
+
+  function setPresetToolbarStatus(text) {
+    $("preset-toolbar-status").textContent = text;
+  }
+
+  function updatePresetHeader() {
+    const count = presetData.presets.length;
+    $("preset-subtitle").textContent =
+      (presetData.data_root || "") +
+      " · " +
+      count +
+      " пресетов" +
+      (presetData.active ? " · активный: " + presetData.active : "");
+    $("preset-count-badge").textContent = count ? "(" + count + ")" : "";
+  }
+
+  function presetEditDirty() {
+    if (presetView !== "edit") return false;
+    const textarea = $("preset-content");
+    return Boolean(textarea && textarea.value !== presetEditOriginal);
+  }
+
+  function renderPresetList() {
+    const body = $("preset-body");
+    body.innerHTML = "";
+    const query = presetFilter.trim().toLowerCase();
+    const visible = presetData.presets.filter((preset) =>
+      !query || preset.name.toLowerCase().includes(query)
+    );
+    if (!visible.length) {
+      const empty = document.createElement("div");
+      empty.className = "strategy-empty";
+      empty.textContent = "Ничего не найдено";
+      body.append(empty);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "strategy-list";
+    for (const preset of visible) {
+      const row = document.createElement("div");
+      row.className = "strategy-row";
+
+      const main = document.createElement("div");
+      main.className = "strategy-main";
+      main.title = "Просмотр и применение";
+      const name = document.createElement("div");
+      name.className = "strategy-name";
+      name.textContent = preset.name;
+      const badges = document.createElement("div");
+      badges.className = "strategy-badges";
+      const add = (text, cls) => {
+        const span = document.createElement("span");
+        span.className = "pill" + (cls ? " " + cls : "");
+        span.textContent = text;
+        badges.append(span);
+      };
+      add(preset.strategies + " стратегий");
+      if (preset.active) add("активен", "green");
+      if (preset.missing.length) add("нет " + preset.missing.length + " файлов", "red");
+      else add("ассеты OK", "green");
+      if (preset.mtime) add(preset.mtime.replace("T", " "));
+      main.append(name, badges);
+      main.addEventListener("click", () => previewPreset(preset.name));
+
+      const actions = document.createElement("div");
+      actions.className = "strategy-actions";
+      actions.append(
+        iconButton("▸", "Просмотр", () => previewPreset(preset.name)),
+        iconButton("✓", "Применить с перезапуском", () => applyPreset(preset.name, true)),
+        iconButton("✎", "Редактировать", () => editPreset(preset.name)),
+        iconButton("⧉", "Копировать", () => copyPreset(preset.name)),
+        iconButton("✕", "Удалить", () => deletePreset(preset.name))
+      );
+
+      row.append(main, actions);
+      list.append(row);
+    }
+    body.append(list);
+  }
+
+  function renderPresetPreview() {
+    const body = $("preset-body");
+    body.innerHTML = "";
+    if (!presetPreview) {
+      presetView = "list";
+      renderPresetModal();
+      return;
+    }
+    const { name, data } = presetPreview;
+
+    const wrap = document.createElement("div");
+    wrap.className = "strategy-preview";
+
+    const title = document.createElement("div");
+    title.className = "strategy-name";
+    title.textContent = name + (data.filename ? " · " + data.filename : "");
+
+    const info = document.createElement("div");
+    info.className = "param-hint";
+    const dry = data.validation && !data.validation.skipped ? "dry-run OK" : "dry-run н/д";
+    const lua =
+      data.validation_lua && !data.validation_lua.skipped
+        ? "Lua init OK"
+        : "Lua init н/д";
+    info.textContent =
+      data.strategies.length +
+      " стратегий · TCP: " +
+      (data.ports.tcp || "—") +
+      " · UDP: " +
+      (data.ports.udp || "—") +
+      " · " +
+      dry +
+      " · " +
+      lua;
+
+    const names = document.createElement("ul");
+    data.strategies.forEach((item, index) => {
+      const li = document.createElement("li");
+      li.textContent = index + 1 + ". " + item.name;
+      names.append(li);
+    });
+
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.className = "param-hint";
+    summary.textContent = "Отчёт конвертера";
+    const report = document.createElement("pre");
+    report.textContent = data.report || "(пусто)";
+    details.append(summary, report);
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    const back = document.createElement("button");
+    back.className = "btn small";
+    back.textContent = "← К списку";
+    back.addEventListener("click", () => {
+      presetPreview = null;
+      presetView = "list";
+      renderPresetModal();
+    });
+    const applyRestart = document.createElement("button");
+    applyRestart.className = "btn small apply";
+    applyRestart.textContent = "Применить";
+    applyRestart.addEventListener("click", () => applyPreset(name, true));
+    const applyOnly = document.createElement("button");
+    applyOnly.className = "btn small";
+    applyOnly.textContent = "Без перезапуска";
+    applyOnly.addEventListener("click", () => applyPreset(name, false));
+    actions.append(back, applyRestart, applyOnly);
+
+    wrap.append(title, info, names, details, actions);
+    body.append(wrap);
+  }
+
+  function renderPresetEdit() {
+    const body = $("preset-body");
+    body.innerHTML = "";
+    if (!presetEditName) {
+      presetView = "list";
+      renderPresetModal();
+      return;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "strategy-edit";
+
+    const back = document.createElement("button");
+    back.className = "btn small";
+    back.textContent = "← К списку";
+    back.addEventListener("click", () => {
+      if (presetEditDirty() && !confirm("Отменить несохранённые изменения?")) {
+        return;
+      }
+      presetView = "list";
+      renderPresetModal();
+    });
+
+    const label = document.createElement("label");
+    label.textContent = "Файл пресета " + presetEditName + ".txt";
+    label.htmlFor = "preset-content";
+
+    const textarea = document.createElement("textarea");
+    textarea.id = "preset-content";
+    textarea.spellcheck = false;
+    textarea.value = presetEditOriginal;
+
+    const hint = document.createElement("div");
+    hint.className = "param-hint";
+    hint.textContent =
+      "Пути к lua/bin/lists уже нормализованы под /var/lib/zapret2. " +
+      "После сохранения пресет можно проверить и применить.";
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    const save = document.createElement("button");
+    save.className = "btn small apply";
+    save.textContent = "Сохранить";
+    save.addEventListener("click", savePresetEdit);
+    actions.append(save);
+
+    wrap.append(back, label, textarea, hint, actions);
+    body.append(wrap);
+  }
+
+  function renderPresetModal() {
+    $("preset-toolbar").style.display =
+      presetView === "edit" ? "none" : "";
+    if (presetView === "preview") renderPresetPreview();
+    else if (presetView === "edit") renderPresetEdit();
+    else renderPresetList();
+    updatePresetHeader();
+  }
+
+  async function loadPresets() {
+    presetBusy = true;
+    $("preset-body").textContent = "загрузка…";
+    setPresetToolbarStatus("");
+    try {
+      const data = await api("/api/presets");
+      presetData = data;
+      presetView = "list";
+      presetPreview = null;
+      presetEditName = null;
+      presetFilter = "";
+      $("preset-search").value = "";
+      renderPresetModal();
+      setPresetStatus("готово");
+    } catch (error) {
+      $("preset-body").textContent = "ошибка: " + error.message;
+      setPresetStatus("ошибка: " + error.message);
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function openPresetModal() {
+    if (configLoaded && $("config-text").value !== loadedContent) {
+      if (
+        !confirm(
+          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть пресеты?"
+        )
+      ) {
+        return;
+      }
+    }
+    $("preset-modal").classList.remove("hidden");
+    $("preset-body").textContent = "загрузка…";
+    await loadPresets();
+  }
+
+  function closePresetModal() {
+    if (
+      presetEditDirty() &&
+      !confirm("Закрыть без сохранения изменений?")
+    ) {
+      return;
+    }
+    $("preset-modal").classList.add("hidden");
+  }
+
+  async function previewPreset(name) {
+    if (presetBusy) return;
+    presetBusy = true;
+    setPresetStatus("конвертация и проверка…");
+    try {
+      const data = await api("/api/presets/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      presetPreview = { name, data };
+      presetView = "preview";
+      renderPresetModal();
+      setPresetStatus("проверено");
+    } catch (error) {
+      setPresetStatus("ошибка: " + error.message);
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function applyPreset(name, restart) {
+    if (presetBusy) return;
+    if (
+      restart &&
+      !confirm("Применить пресет «" + name + "» и перезапустить zapret2?")
+    ) {
+      return;
+    }
+    presetBusy = true;
+    setPresetStatus("применение…");
+    try {
+      const data = await api("/api/presets/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, restart }),
+      });
+      if (data.status) renderStatus(data.status);
+      log(
+        "Пресет «" + name + "» " + (restart ? "применён" : "сохранён"),
+        "ok"
+      );
+      await loadPresets();
+      setPresetStatus(
+        data.restart_error
+          ? "сохранено, но перезапуск: " + data.restart_error
+          : restart
+            ? "применено"
+            : "сохранено без перезапуска"
+      );
+    } catch (error) {
+      setPresetStatus("ошибка: " + error.message);
+      log("Пресет: " + error.message, "err");
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function editPreset(name) {
+    if (presetBusy) return;
+    presetBusy = true;
+    setPresetStatus("загрузка…");
+    try {
+      const data = await api("/api/presets/" + encodeURIComponent(name));
+      presetEditName = name;
+      presetEditOriginal = data.content;
+      presetView = "edit";
+      renderPresetModal();
+      setPresetStatus(
+        data.missing.length
+          ? "не хватает файлов: " + data.missing.slice(0, 3).join(", ")
+          : ""
+      );
+    } catch (error) {
+      setPresetStatus("ошибка: " + error.message);
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function savePresetEdit() {
+    if (!presetEditName || presetBusy) return;
+    const content = $("preset-content").value;
+    if (!content.trim()) {
+      setPresetStatus("Пресет пуст");
+      return;
+    }
+    presetBusy = true;
+    setPresetStatus("сохранение…");
+    try {
+      const data = await api(
+        "/api/presets/" + encodeURIComponent(presetEditName),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        }
+      );
+      presetEditOriginal = data.content;
+      const note = data.missing.length
+        ? "сохранено, не хватает: " + data.missing.slice(0, 3).join(", ")
+        : "сохранено";
+      await loadPresets();
+      setPresetStatus(note);
+    } catch (error) {
+      setPresetStatus("ошибка: " + error.message);
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function copyPreset(name) {
+    const newName = prompt("Новое имя пресета", name + " (копия)");
+    if (!newName) return;
+    if (presetBusy) return;
+    presetBusy = true;
+    try {
+      await api("/api/presets/copy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, new_name: newName }),
+      });
+      await loadPresets();
+      setPresetStatus("скопировано: " + newName);
+    } catch (error) {
+      setPresetStatus("ошибка: " + error.message);
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function deletePreset(name) {
+    if (presetBusy) return;
+    if (!confirm("Удалить пресет «" + name + "»?")) return;
+    presetBusy = true;
+    try {
+      await api("/api/presets/" + encodeURIComponent(name), {
+        method: "DELETE",
+      });
+      await loadPresets();
+      setPresetStatus("удалено: " + name);
+    } catch (error) {
+      setPresetStatus("ошибка: " + error.message);
+    } finally {
+      presetBusy = false;
+    }
+  }
+
+  async function importPresetZip(file) {
+    if (presetBusy) return;
+    presetBusy = true;
+    setPresetToolbarStatus("импорт " + file.name + "…");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append(
+        "overwrite",
+        $("preset-overwrite").checked ? "true" : "false"
+      );
+      const response = await fetch("/api/presets/import", {
+        method: "POST",
+        body: form,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "HTTP " + response.status);
+      }
+      const summary =
+        "импортировано " +
+        data.imported.length +
+        ", пропущено " +
+        data.skipped.length +
+        ", ошибок " +
+        data.errors.length +
+        ", ассетов " +
+        data.assets_copied;
+      await loadPresets();
+      setPresetToolbarStatus(summary);
+      if (data.errors.length) {
+        const first = data.errors
+          .slice(0, 3)
+          .map((item) => item.preset + ": " + item.error)
+          .join(" | ");
+        setPresetStatus("ошибки: " + first);
+        log("Импорт пресетов: " + first, "err");
+      }
+    } catch (error) {
+      setPresetToolbarStatus("ошибка: " + error.message);
+      log("Импорт пресетов: " + error.message, "err");
+    } finally {
+      presetBusy = false;
+      $("preset-file").value = "";
+    }
+  }
+
+  function setupPresetDrop(element) {
+    element.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      element.classList.add("drag");
+    });
+    element.addEventListener("dragleave", () => {
+      element.classList.remove("drag");
+    });
+    element.addEventListener("drop", (event) => {
+      event.preventDefault();
+      element.classList.remove("drag");
+      const file = event.dataTransfer && event.dataTransfer.files[0];
+      if (file) importPresetZip(file);
+    });
+  }
+  setupPresetDrop($("btn-preset-import"));
+  setupPresetDrop($("preset-body"));
+
+  $("btn-open-presets").addEventListener("click", openPresetModal);
+  $("btn-preset-close").addEventListener("click", closePresetModal);
+  $("btn-preset-close-foot").addEventListener("click", closePresetModal);
+  $("btn-preset-reload").addEventListener("click", loadPresets);
+  $("btn-preset-import").addEventListener("click", () => {
+    $("preset-file").click();
+  });
+  $("preset-file").addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (file) importPresetZip(file);
+  });
+  $("preset-search").addEventListener("input", (event) => {
+    presetFilter = event.target.value;
+    if (presetView === "list") renderPresetList();
+  });
+  $("preset-modal").addEventListener("click", (event) => {
+    if (event.target === $("preset-modal")) closePresetModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !$("preset-modal").classList.contains("hidden")
+    ) {
+      closePresetModal();
     }
   });
 

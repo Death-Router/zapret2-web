@@ -28,7 +28,7 @@ from app.validator import DryRunError
 
 GITHUB_API = "https://api.github.com/repos/bol-van/zapret2/releases/latest"
 GITHUB_DOWNLOAD = "https://github.com/bol-van/zapret2/releases/download"
-USER_AGENT = "zapret2-web/0.8.0"
+USER_AGENT = "zapret2-web/0.8.1"
 
 _TAG_RE = re.compile(r"^v?\d+(?:\.\d+){0,3}$")
 _SHA_RE = re.compile(r"^([0-9a-fA-F]{64})\s+[*]?(.+?)\s*$")
@@ -637,6 +637,7 @@ class Updater:
                 "сохранено: " + (", ".join(preserved) if preserved else "—")
             )
             self._ensure_binary_links(new_tree, arch)
+            self._default_files(new_tree)
             self._fix_perms(new_tree, arch)
             if not (new_tree / "config").is_file():
                 raise UpdateError("В новом дереве нет config")
@@ -827,6 +828,24 @@ class Updater:
                 os.chmod(new / "config", 0o600)
                 preserved.append("config (из config.default)")
         return preserved
+
+    def _default_files(self, tree: Path) -> None:
+        """Создать недостающие файлы так же, как default_files в install_easy.sh."""
+        ipset = tree / "ipset"
+        ipset.mkdir(parents=True, exist_ok=True)
+        exclude = ipset / "zapret-hosts-user-exclude.txt"
+        exclude_default = ipset / "zapret-hosts-user-exclude.txt.default"
+        if not exclude.exists() and exclude_default.is_file():
+            shutil.copy2(exclude_default, exclude)
+        user = ipset / "zapret-hosts-user.txt"
+        if not user.exists():
+            user.write_text("nonexistent.domain\n", encoding="utf-8")
+        ipban = ipset / "zapret-hosts-user-ipban.txt"
+        if not ipban.exists():
+            ipban.touch()
+        (tree / "tmp").mkdir(exist_ok=True)
+        for custom in tree.glob("init.d/*/custom.d"):
+            custom.mkdir(parents=True, exist_ok=True)
 
     def _ensure_binary_links(self, tree: Path, arch: str) -> None:
         for name, folder in (

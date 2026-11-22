@@ -104,6 +104,72 @@ sudo docker compose logs -f
 curl -u admin:пароль http://192.168.10.1:8090/api/status
 ```
 
+### Установка с параметрами: Windows + Linux
+
+Для нового роутера удобнее два скрипта:
+
+**1. На Windows** — сборка bundle:
+
+```powershell
+.\scripts\build-image.ps1
+```
+
+Скрипт спросит роутер, SSH-пользователя/ключ, платформу, имя образа,
+LAN-IP и порт UI, логин и пароль, пути zapret2, каталог данных и бэкапов.
+Пароль можно ввести или сгенерировать. В `dist/` появятся:
+
+- `zapret2-web-*.tar` — готовый образ;
+- `install.env` — все параметры (включая пароль);
+- `install-router.sh` — Linux-установщик;
+- `README.txt` — краткая инструкция.
+
+Пароль: 12+ символов `A-Z a-z 0-9 . _ -`. Так он безопасно хранится
+в `.env` без экранирования.
+
+Сразу загрузить и установить:
+
+```powershell
+.\scripts\build-image.ps1 -Upload
+```
+
+Автоматический режим без вопросов:
+
+```powershell
+.\scripts\build-image.ps1 -NonInteractive -WebPassword "..." -Upload
+```
+
+Чтобы не оставлять пароль в истории команд, задайте его через окружение:
+
+```powershell
+$env:WEB_PASSWORD = "..."
+.\scripts\build-image.ps1 -NonInteractive -Upload
+```
+
+`dist/` содержит пароль в `install.env` и добавлен в `.gitignore`.
+
+**2. Перенос и установка** — если `-Upload` не использовался:
+
+```powershell
+# из PowerShell, вместо <имя>.tar подставьте файл из dist
+ssh oleg@192.168.10.1 "rm -rf /tmp/zapret2-web-bundle && mkdir -p /tmp/zapret2-web-bundle"
+scp dist/install.env dist/install-router.sh dist/<имя>.tar `
+  oleg@192.168.10.1:/tmp/zapret2-web-bundle/
+ssh oleg@192.168.10.1
+sudo bash /tmp/zapret2-web-bundle/install-router.sh
+```
+
+Проверка без изменений:
+
+```bash
+sudo bash /tmp/zapret2-web-bundle/install-router.sh --dry-run
+```
+
+Установщик проверяет Docker, IP и порт, создаёт
+`/opt/zapret2-web/.env` и `docker-compose.yml`, загружает образ и ждёт
+статус `healthy`. Повторный запуск обновляет контейнер; старый `.env`
+сохраняется как `.env.bak.*`. Полезные опции: `--image`, `--env`, `--dir`,
+`--force`, `--yes`.
+
 ### Медленный Docker Hub
 
 В некоторых регионах Docker Hub отдаёт слои очень медленно (десятки КБ/с),
@@ -124,7 +190,9 @@ rm /tmp/zapret2-web.tar
 cd /opt/zapret2-web && sudo docker compose up -d --no-build
 ```
 
-Готовый скрипт: `scripts/deploy-image.ps1`.
+Готовый скрипт для быстрого повторного деплоя уже настроенного роутера:
+`scripts/deploy-image.ps1`. Для новой установки с опросом параметров
+используйте `scripts/build-image.ps1` + `scripts/install-router.sh` (см. выше).
 
 ## Переменные окружения
 

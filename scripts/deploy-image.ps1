@@ -3,6 +3,10 @@
 Собирает образ на Windows и переносит его на роутер по LAN.
 Обход медленного Docker Hub: базовый образ берётся из кэша Docker Desktop.
 
+Быстрый повторный деплой уже настроенного роутера. Для новой установки
+с опросом всех параметров используйте scripts/build-image.ps1 и
+scripts/install-router.sh.
+
 .EXAMPLE
 ./scripts/deploy-image.ps1
 ./scripts/deploy-image.ps1 -Router 192.168.10.1 -User oleg

@@ -1,5 +1,10 @@
 FROM python:3.12-slim
 
+ARG APP_VERSION=dev
+LABEL org.opencontainers.image.title="zapret2-web" \
+      org.opencontainers.image.description="Web UI for zapret2" \
+      org.opencontainers.image.version=$APP_VERSION
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1

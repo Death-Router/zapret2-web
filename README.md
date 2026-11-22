@@ -44,7 +44,10 @@
     .backups/ .trash/    # бэкапы и удалённые списки
   presets/*.txt          # пресеты (140 встроенных + импортированные)
   managed/state.json     # активный пресет
+  managed/trash/         # удалённые пресеты
 ```
+
+Полные архивы данных и копии конфига лежат в `/var/backups/zapret2`.
 
 Каталог монтируется в контейнер по тому же пути и **переживает обновление
 zapret2**. Старые `/share/zapret` и `/share/zapret2` оставлены как резервные
@@ -179,6 +182,14 @@ systemctl list-units --type=service | grep -i zapret
 | POST  | `/api/lists`             | Создать список                    |
 | POST  | `/api/lists/copy`        | Копировать список                 |
 | DELETE| `/api/lists/{name}`      | Удалить в `.trash`                |
+| GET   | `/api/backups`           | Список бэкапов и корзин           |
+| POST  | `/api/backups/config`    | Создать бэкап конфига             |
+| POST  | `/api/backups/config/restore` | Восстановить конфиг          |
+| POST  | `/api/backups/config-archive/restore` | Восстановить config-архив |
+| POST  | `/api/backups/preset/restore` | Восстановить пресет из trash |
+| POST  | `/api/backups/list/restore` | Восстановить список           |
+| POST  | `/api/backups/data`      | Создать data-архив                |
+| POST  | `/api/backups/data/restore` | Восстановить данные            |
 | GET   | `/api/version`           | Версия zapret2                    |
 | GET   | `/api/update/check`      | Проверить обновления на GitHub    |
 | POST  | `/api/update`            | Выполнить `ZAPRET_UPDATE_CMD`     |
@@ -333,6 +344,24 @@ lists/
 Пример: в `cloudflare-ipset_v6.txt` есть строка 652 с лишним символом
 (`2a02:26f0::/29\``) — редактор её покажет.
 
+## Бэкапы и восстановление
+
+Кнопка **⟲ Бэкапы**:
+
+- **Конфиг** — `/opt/zapret2/config.bak.*`: создать бэкап, восстановить с
+  проверкой `nfqws2 --dry-run` + Lua init, бэкапом текущего конфига и
+  перезапуском zapret2;
+- **Пресеты** — `managed/trash`: восстановить удалённый пресет;
+- **Списки** — `lists/.backups` и `lists/.trash`: восстановить файл
+  (текущая версия тоже уходит в бэкап);
+- **Архивы** — `/var/backups/zapret2`:
+  - создать `data-*.tar.gz` + копию конфига;
+  - восстановить конфиг из `config-*`;
+  - восстановить данные из `data-*.tar.gz`: перед заменой создаётся
+    страховочный архив, сервис останавливается, после распаковки запускается;
+    требуется ввести `RESTORE`. Восстанавливаются пресеты/ассеты/списки,
+    **конфиг не меняется**.
+
 ## Обновление
 
 zapret2 установлен из релиза (не git), а `install_easy.sh` интерактивный,
@@ -411,6 +440,7 @@ uvicorn app.main:app --reload --port 8080
 - [x] Импорт виндовых пресетов с dry-run проверкой
 - [x] Управление пресетами: список, ZIP с ассетами, preview, apply, edit
 - [x] Редактор списков hostlist/ipset
+- [x] Бэкапы и восстановление (конфиг, пресеты, списки, данные)
 - [ ] Обновление zapret2 в один клик
 - [ ] Несколько сервисов / профилей
 

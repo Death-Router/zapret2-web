@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +20,18 @@ from app.config_model import ConfigModel
 from app.config_schema import GROUPS, SchemaError, param_meta, validate_value
 from app.config_store import ConfigError, ConfigNotFound, ConfigStore
 from app.control import ALLOWED_ACTIONS, ControlError, ServiceControl, Settings
+from app.backups import (
+    BackupError,
+    create_config_backup,
+    create_data_archive,
+    extract_data_archive,
+    list_backups,
+    read_config_archive,
+    read_config_backup,
+    replace_data_root,
+    restore_list,
+    restore_preset,
+)
 from app.lists import (
     ListError,
     ListNotFound,
@@ -151,6 +164,25 @@ class ListValidatePayload(BaseModel):
     content: str
 
 
+class BackupConfigRestorePayload(BaseModel):
+    name: str
+    restart: bool = True
+
+
+class BackupPresetRestorePayload(BaseModel):
+    filename: str
+
+
+class BackupListRestorePayload(BaseModel):
+    kind: str
+    filename: str
+
+
+class BackupDataRestorePayload(BaseModel):
+    filename: str
+    confirm: str = ""
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info(
@@ -164,7 +196,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.7.0", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:
@@ -931,3 +963,155 @@ def list_delete(name: str) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ListError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_config_content(content: str) -> dict:
+    model = ConfigModel(content)
+    entry = model.by_name.get("NFQWS2_OPT")
+    if entry is None:
+        return {}
+    strategy_set = parse_strategy_options(entry.value)
+    try:
+        strategy_text = serialize_strategy_set(
+            StrategySet(global_lines=[], strategies=strategy_set.strategies)
+        )
+        dry = dry_run.validate(
+            strategy_set.global_lines, strategy_text.splitlines()
+        )
+        lua = dry_run.validate_lua(strategy_set.global_lines)
+    except (StrategyError, DryRunError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"dry_run": dry, "lua": lua}
+
+
+@app.get("/api/backups")
+def backups_index() -> dict:
+    return list_backups()
+
+
+@app.post("/api/backups/config")
+def backups_config_create() -> dict:
+    try:
+        return {"ok": True, **create_config_backup()}
+    except BackupError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/backups/config/restore")
+def backups_config_restore(payload: BackupConfigRestorePayload) -> dict:
+    try:
+        content = read_config_backup(payload.name)
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _restore_config_content(content, payload.restart, payload.name)
+
+
+@app.post("/api/backups/config-archive/restore")
+def backups_config_archive_restore(
+    payload: BackupConfigRestorePayload,
+) -> dict:
+    try:
+        content = read_config_archive(payload.name)
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _restore_config_content(content, payload.restart, payload.name)
+
+
+def _restore_config_content(
+    content: str, restart: bool, name: str
+) -> dict:
+    validation = _validate_config_content(content)
+    try:
+        result = config_store.write(content)
+    except ConfigNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    response: dict = {
+        "ok": True,
+        "restored": name,
+        "validation": validation,
+        **result,
+    }
+    if restart:
+        try:
+            response["status"] = control.action("restart")
+        except ControlError as exc:
+            response["restart_error"] = str(exc)
+    return response
+
+
+@app.post("/api/backups/preset/restore")
+def backups_preset_restore(payload: BackupPresetRestorePayload) -> dict:
+    try:
+        return {"ok": True, **restore_preset(payload.filename)}
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/backups/list/restore")
+def backups_list_restore(payload: BackupListRestorePayload) -> dict:
+    try:
+        return {
+            "ok": True,
+            **restore_list(payload.kind, payload.filename),
+        }
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/backups/data")
+def backups_data_create() -> dict:
+    try:
+        return {"ok": True, **create_data_archive()}
+    except BackupError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/backups/data/restore")
+def backups_data_restore(payload: BackupDataRestorePayload) -> dict:
+    if payload.confirm != "RESTORE":
+        raise HTTPException(
+            status_code=400,
+            detail="Для восстановления данных введите RESTORE",
+        )
+    try:
+        safety = create_data_archive()
+    except BackupError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    extracted = None
+    status = None
+    try:
+        control.action("stop")
+        extracted = extract_data_archive(payload.filename)
+        replace_data_root(extracted)
+        status = control.action("start")
+        if status.get("state") != "active":
+            raise ControlError("сервис не запустился после восстановления данных")
+    except (BackupError, ControlError, OSError) as exc:
+        rollback_error = None
+        try:
+            if extracted:
+                shutil.rmtree(extracted, ignore_errors=True)
+            safety_extract = extract_data_archive(safety["data"])
+            replace_data_root(safety_extract)
+            shutil.rmtree(safety_extract, ignore_errors=True)
+            control.action("start")
+        except Exception as rollback_exc:  # noqa: BLE001
+            rollback_error = str(rollback_exc)
+        detail = f"Восстановление не удалось: {exc}"
+        if rollback_error:
+            detail += f"; откат тоже не удался: {rollback_error}"
+        raise HTTPException(status_code=500, detail=detail) from exc
+    finally:
+        if extracted:
+            shutil.rmtree(extracted, ignore_errors=True)
+
+    return {
+        "ok": True,
+        "restored": payload.filename,
+        "safety": safety,
+        "status": status,
+    }

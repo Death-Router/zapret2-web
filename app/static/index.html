@@ -642,6 +642,7 @@
       <button class="btn" id="btn-open-strategies">☰ Стратегии <span id="strategy-count-badge"></span></button>
       <button class="btn" id="btn-open-presets">▤ Пресеты <span id="preset-count-badge"></span></button>
       <button class="btn" id="btn-open-lists">▦ Списки <span id="list-count-badge"></span></button>
+      <button class="btn" id="btn-open-backups">⟲ Бэкапы <span id="backup-count-badge"></span></button>
       <span class="hint">Все параметры по группам, с подсказками и описаниями из config.default</span>
     </div>
 
@@ -665,7 +666,7 @@
     </details>
   </section>
 
-  <footer>zapret2 web control · v0.6.0</footer>
+  <footer>zapret2 web control · v0.7.0</footer>
 </main>
 
 <div class="modal hidden" id="strategy-modal" role="dialog" aria-modal="true" aria-labelledby="strategy-title">
@@ -749,6 +750,27 @@
     <div class="modal-foot">
       <span class="hint" id="list-status"></span>
       <button class="btn small" id="btn-list-close-foot">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="backup-modal" role="dialog" aria-modal="true" aria-labelledby="backup-title">
+  <div class="modal-card strategy-card">
+    <div class="modal-head">
+      <div>
+        <h2 id="backup-title">Бэкапы и восстановление</h2>
+        <p class="subtitle" id="backup-subtitle">—</p>
+      </div>
+      <button class="icon-btn" id="btn-backup-close" title="Закрыть">✕</button>
+    </div>
+
+    <nav class="modal-tabs" id="backup-tabs"></nav>
+    <div class="modal-body" id="backup-body">загрузка…</div>
+
+    <div class="modal-foot">
+      <span class="hint" id="backup-status"></span>
+      <button class="btn small" id="btn-backup-reload">Обновить</button>
+      <button class="btn small" id="btn-backup-close-foot">Закрыть</button>
     </div>
   </div>
 </div>
@@ -865,7 +887,16 @@
   async function api(path, options = {}) {
     const response = await fetch(path, { cache: "no-store", ...options });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.detail || ("HTTP " + response.status));
+    if (!response.ok) {
+      const detail = data.detail;
+      let message = "HTTP " + response.status;
+      if (typeof detail === "string") {
+        message = detail;
+      } else if (detail && typeof detail === "object") {
+        message = detail.message || JSON.stringify(detail);
+      }
+      throw new Error(message);
+    }
     return data;
   }
 
@@ -3072,6 +3103,416 @@
       !$("list-modal").classList.contains("hidden")
     ) {
       closeListModal();
+    }
+  });
+
+  // --- бэкапы ----------------------------------------------------------
+
+  const BACKUP_TABS = [
+    { id: "config", title: "Конфиг" },
+    { id: "presets", title: "Пресеты" },
+    { id: "lists", title: "Списки" },
+    { id: "archives", title: "Архивы" },
+  ];
+
+  let backupData = null;
+  let backupTab = "config";
+  let backupBusy = false;
+
+  function setBackupStatus(text) {
+    $("backup-status").textContent = text;
+  }
+
+  function backupCount(id, data) {
+    if (!data) return 0;
+    if (id === "config") return (data.config || []).length;
+    if (id === "presets") return (data.preset_trash || []).length;
+    if (id === "lists")
+      return (data.list_backups || []).length + (data.list_trash || []).length;
+    return (data.data || []).length + (data.config_archives || []).length;
+  }
+
+  function updateBackupHeader() {
+    const total = BACKUP_TABS.reduce(
+      (sum, tab) => sum + backupCount(tab.id, backupData || {}),
+      0
+    );
+    $("backup-count-badge").textContent = total ? "(" + total + ")" : "";
+    $("backup-subtitle").textContent = backupData
+      ? (backupData.backup_root || "") + " · " + total + " бэкапов"
+      : "—";
+  }
+
+  function emptyBlock(text) {
+    const div = document.createElement("div");
+    div.className = "strategy-empty";
+    div.textContent = text;
+    return div;
+  }
+
+  function backupSection(title) {
+    const heading = document.createElement("div");
+    heading.className = "hint";
+    heading.style.cssText =
+      "font-weight:600;color:var(--text);margin:14px 0 6px;";
+    heading.textContent = title;
+    return heading;
+  }
+
+  function backupRow(title, badges, actionTitle, action) {
+    const row = document.createElement("div");
+    row.className = "strategy-row";
+    const main = document.createElement("div");
+    main.className = "strategy-main";
+    const name = document.createElement("div");
+    name.className = "strategy-name";
+    name.textContent = title;
+    const badgeRow = document.createElement("div");
+    badgeRow.className = "strategy-badges";
+    for (const text of badges) {
+      const span = document.createElement("span");
+      span.className = "pill";
+      span.textContent = text;
+      badgeRow.append(span);
+    }
+    main.append(name, badgeRow);
+    const actions = document.createElement("div");
+    actions.className = "strategy-actions";
+    actions.append(iconButton("↺", actionTitle, action));
+    row.append(main, actions);
+    return row;
+  }
+
+  function backupActionButton(label, handler) {
+    const button = document.createElement("button");
+    button.className = "btn small";
+    button.textContent = label;
+    button.addEventListener("click", handler);
+    return button;
+  }
+
+  function renderBackupTabs() {
+    const tabs = $("backup-tabs");
+    tabs.innerHTML = "";
+    for (const tab of BACKUP_TABS) {
+      const button = document.createElement("button");
+      button.className = "modal-tab" + (tab.id === backupTab ? " active" : "");
+      const count = backupCount(tab.id, backupData || {});
+      button.textContent = tab.title + (count ? " (" + count + ")" : "");
+      button.addEventListener("click", () => {
+        backupTab = tab.id;
+        renderBackupTabs();
+        renderBackupBody();
+      });
+      tabs.append(button);
+    }
+  }
+
+  function renderBackupBody() {
+    const body = $("backup-body");
+    body.innerHTML = "";
+    if (!backupData) {
+      body.textContent = "загрузка…";
+      return;
+    }
+
+    if (backupTab === "config") {
+      body.append(
+        backupActionButton("＋ Создать бэкап", createConfigBackup)
+      );
+      if (!backupData.config.length) {
+        body.append(emptyBlock("Нет бэкапов конфига"));
+        return;
+      }
+      for (const item of backupData.config) {
+        body.append(
+          backupRow(
+            item.name,
+            [formatListSize(item.size), item.mtime.replace("T", " ")],
+            "Восстановить конфиг",
+            () => restoreConfig(item.name, false)
+          )
+        );
+      }
+    } else if (backupTab === "presets") {
+      if (!backupData.preset_trash.length) {
+        body.append(emptyBlock("Корзина пресетов пуста"));
+        return;
+      }
+      for (const item of backupData.preset_trash) {
+        body.append(
+          backupRow(
+            item.target || item.name,
+            [
+              "корзина",
+              formatListSize(item.size),
+              item.mtime.replace("T", " "),
+            ],
+            "Восстановить пресет",
+            () => restorePresetFromTrash(item.name)
+          )
+        );
+      }
+    } else if (backupTab === "lists") {
+      body.append(backupSection("Бэкапы списков"));
+      if (!backupData.list_backups.length) {
+        body.append(emptyBlock("Нет бэкапов списков"));
+      }
+      for (const item of backupData.list_backups) {
+        body.append(
+          backupRow(
+            item.target || item.name,
+            [
+              "бэкап",
+              formatListSize(item.size),
+              item.mtime.replace("T", " "),
+            ],
+            "Восстановить список",
+            () => restoreListFromBackup("backup", item.name)
+          )
+        );
+      }
+      body.append(backupSection("Корзина списков"));
+      if (!backupData.list_trash.length) {
+        body.append(emptyBlock("Корзина списков пуста"));
+      }
+      for (const item of backupData.list_trash) {
+        body.append(
+          backupRow(
+            item.target || item.name,
+            [
+              "корзина",
+              formatListSize(item.size),
+              item.mtime.replace("T", " "),
+            ],
+            "Восстановить список",
+            () => restoreListFromBackup("trash", item.name)
+          )
+        );
+      }
+    } else {
+      body.append(
+        backupActionButton("＋ Создать архив данных", createDataArchive)
+      );
+      body.append(backupSection("Архивы данных"));
+      if (!backupData.data.length) {
+        body.append(emptyBlock("Нет архивов данных"));
+      }
+      for (const item of backupData.data) {
+        body.append(
+          backupRow(
+            item.name,
+            [formatListSize(item.size), item.mtime.replace("T", " ")],
+            "Восстановить данные",
+            () => restoreDataArchive(item.name)
+          )
+        );
+      }
+      body.append(backupSection("Копии конфига в архивах"));
+      if (!backupData.config_archives.length) {
+        body.append(emptyBlock("Нет копий конфига"));
+      }
+      for (const item of backupData.config_archives) {
+        body.append(
+          backupRow(
+            item.name,
+            [formatListSize(item.size), item.mtime.replace("T", " ")],
+            "Восстановить конфиг",
+            () => restoreConfig(item.name, true)
+          )
+        );
+      }
+    }
+  }
+
+  async function loadBackups() {
+    backupBusy = true;
+    try {
+      backupData = await api("/api/backups");
+      updateBackupHeader();
+      renderBackupTabs();
+      renderBackupBody();
+      setBackupStatus("готово");
+    } catch (error) {
+      $("backup-body").textContent = "ошибка: " + error.message;
+      setBackupStatus("ошибка: " + error.message);
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function openBackupModal() {
+    $("backup-modal").classList.remove("hidden");
+    $("backup-body").textContent = "загрузка…";
+    await loadBackups();
+  }
+
+  function closeBackupModal() {
+    $("backup-modal").classList.add("hidden");
+  }
+
+  async function createConfigBackup() {
+    if (backupBusy) return;
+    backupBusy = true;
+    setBackupStatus("создание бэкапа…");
+    try {
+      const data = await api("/api/backups/config", { method: "POST" });
+      await loadBackups();
+      setBackupStatus("создан бэкап: " + data.name);
+    } catch (error) {
+      setBackupStatus("ошибка: " + error.message);
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function restoreConfig(name, archive) {
+    if (backupBusy) return;
+    if (
+      !confirm(
+        "Восстановить " +
+          (archive ? "архив конфига" : "бэкап конфига") +
+          " «" +
+          name +
+          "» и перезапустить zapret2?"
+      )
+    ) {
+      return;
+    }
+    backupBusy = true;
+    setBackupStatus("восстановление конфига…");
+    try {
+      const url = archive
+        ? "/api/backups/config-archive/restore"
+        : "/api/backups/config/restore";
+      const data = await api(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, restart: true }),
+      });
+      if (data.status) renderStatus(data.status);
+      await loadBackups();
+      if (configLoaded) await loadConfig();
+      setBackupStatus(
+        data.restart_error
+          ? "восстановлено, но перезапуск: " + data.restart_error
+          : "конфиг восстановлен"
+      );
+      log("Конфиг восстановлен: " + name, "ok");
+    } catch (error) {
+      setBackupStatus("ошибка: " + error.message);
+      log("Восстановление конфига: " + error.message, "err");
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function restorePresetFromTrash(filename) {
+    if (backupBusy) return;
+    if (!confirm("Восстановить пресет из корзины: " + filename + "?")) return;
+    backupBusy = true;
+    try {
+      const data = await api("/api/backups/preset/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename }),
+      });
+      await loadBackups();
+      setBackupStatus("пресет восстановлен: " + data.restored);
+    } catch (error) {
+      setBackupStatus("ошибка: " + error.message);
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function restoreListFromBackup(kind, filename) {
+    if (backupBusy) return;
+    if (!confirm("Восстановить список: " + filename + "?")) return;
+    backupBusy = true;
+    try {
+      const data = await api("/api/backups/list/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, filename }),
+      });
+      await loadBackups();
+      setBackupStatus("список восстановлен: " + data.restored);
+    } catch (error) {
+      setBackupStatus("ошибка: " + error.message);
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function createDataArchive() {
+    if (backupBusy) return;
+    backupBusy = true;
+    setBackupStatus("создание архива…");
+    try {
+      const data = await api("/api/backups/data", { method: "POST" });
+      await loadBackups();
+      setBackupStatus("создан архив: " + data.data);
+    } catch (error) {
+      setBackupStatus("ошибка: " + error.message);
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function restoreDataArchive(filename) {
+    if (backupBusy) return;
+    if (
+      !confirm(
+        "Восстановить данные из " +
+          filename +
+          "? Будут заменены пресеты, ассеты и списки. Конфиг не меняется. " +
+          "Перед восстановлением создаётся страховочный архив."
+      )
+    ) {
+      return;
+    }
+    const answer = prompt("Введите RESTORE для подтверждения");
+    if (answer !== "RESTORE") {
+      setBackupStatus("восстановление отменено");
+      return;
+    }
+    backupBusy = true;
+    setBackupStatus("восстановление данных…");
+    try {
+      const data = await api("/api/backups/data/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename, confirm: "RESTORE" }),
+      });
+      if (data.status) renderStatus(data.status);
+      await loadBackups();
+      setBackupStatus(
+        "данные восстановлены; safety: " +
+          ((data.safety && data.safety.data) || "—")
+      );
+      log("Данные восстановлены: " + filename, "ok");
+    } catch (error) {
+      setBackupStatus("ошибка: " + error.message);
+      log("Восстановление данных: " + error.message, "err");
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  $("btn-open-backups").addEventListener("click", openBackupModal);
+  $("btn-backup-close").addEventListener("click", closeBackupModal);
+  $("btn-backup-close-foot").addEventListener("click", closeBackupModal);
+  $("btn-backup-reload").addEventListener("click", loadBackups);
+  $("backup-modal").addEventListener("click", (event) => {
+    if (event.target === $("backup-modal")) closeBackupModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !$("backup-modal").classList.contains("hidden")
+    ) {
+      closeBackupModal();
     }
   });
 

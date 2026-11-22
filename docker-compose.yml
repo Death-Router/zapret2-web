@@ -21,10 +21,17 @@ services:
       CONTROL_TIMEOUT: ${CONTROL_TIMEOUT:-20}
       WEB_USER: ${WEB_USER:-admin}
       WEB_PASSWORD: ${WEB_PASSWORD:-}
+      ZAPRET_CONFIG_PATH: ${ZAPRET_CONFIG_PATH:-/host/opt/zapret2/config}
+      ZAPRET_BIN: ${ZAPRET_BIN:-/opt/zapret2/nfq2/nfqws2}
+      ZAPRET_DATA_ROOT: ${ZAPRET_DATA_ROOT:-/var/lib/zapret2}
+      ZAPRET_UPDATE_CMD: ${ZAPRET_UPDATE_CMD:-}
+      ZAPRET_UPDATE_TIMEOUT: ${ZAPRET_UPDATE_TIMEOUT:-600}
 
     # Корень хоста — понадобится для редактирования стратегий,
     # конфигов и обновления zapret2.
     volumes:
       - /:/host:rslave
+      # Данные zapret2: ассеты, пресеты, метаданные (переживают обновления)
+      - /var/lib/zapret2:/var/lib/zapret2
       # Локальное время хоста (иначе mtime и бэкапы будут в UTC)
       - /etc/localtime:/etc/localtime:ro

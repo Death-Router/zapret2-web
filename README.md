@@ -119,7 +119,7 @@ cd /opt/zapret2-web && sudo docker compose up -d --no-build
 | `ZAPRET_BIN`       | `/opt/zapret2/nfq2/nfqws2` | Бинарник для определения версии (путь на хосте)    |
 | `ZAPRET_UPDATE_CMD`| —               | Команда обновления (на хосте). Пусто = выключено                |
 | `ZAPRET_UPDATE_TIMEOUT` | `600`      | Таймаут команды обновления, секунды                             |
-| `ZAPRET_DATA_ROOT` | `/share/zapret` | Каталог данных (lua/bin/lists) для конвертера пресетов          |
+| `ZAPRET_DATA_ROOT` | `/var/lib/zapret2` | Каталог данных (lua/bin/lists/presets) для конвертера пресетов       |
 
 Имя юнита можно уточнить на роутере:
 

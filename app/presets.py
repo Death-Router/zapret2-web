@@ -18,7 +18,7 @@ CONVERTER = (
     / "tools"
     / "winws2-to-nfqws2.sh"
 )
-DATA_ROOT = os.getenv("ZAPRET_DATA_ROOT", "/share/zapret")
+DATA_ROOT = os.getenv("ZAPRET_DATA_ROOT", "/var/lib/zapret2")
 MAX_PRESET_BYTES = 2_000_000
 
 _PORT_RE = re.compile(

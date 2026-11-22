@@ -68,6 +68,12 @@ BEGIN {
     for (i in w) wanted[w[i]] = 1
 }
 
+# A UTF-8 BOM before the first option is not preset text.
+NR == 1 {
+    if (substr($0, 1, 3) == sprintf("%c%c%c", 239, 187, 191))
+        $0 = substr($0, 4)
+}
+
 # blank and comment lines never open a strategy: remember whether a comment was seen
 /^[ \t]*$/ { next }
 /^[ \t]*#/ {
@@ -106,12 +112,15 @@ BEGIN {
 
     while (text != "")
     {
-        if (!match(text, /--/))
+        sub(/^[ \t]+/, "", text)
+        if (text == "")
+            break
+        if (substr(text, 1, 2) != "--")
         {
             printf "E\tline %d: stray text before an option | %s\n", NR, s
             break
         }
-        text = substr(text, RSTART + 2)
+        text = substr(text, 3)
 
         r = match(text, /[ \t\n]+/)
         if (!r)

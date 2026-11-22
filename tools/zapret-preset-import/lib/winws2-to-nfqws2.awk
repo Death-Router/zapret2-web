@@ -29,12 +29,12 @@
 
 BEGIN {
 	FS = "\t"
-	split("hostlist hostlist-domains hostlist-exclude hostlist-exclude-domains", HL, " ")
-	for (i = 1; i <= 4; i++) hlmap[HL[i]] = i
-	split("ipset ipset-ip ipset-exclude ipset-exclude-ip", IP, " ")
-	for (i = 1; i <= 4; i++) ipmap[IP[i]] = i
-	split("lua-init blob hostlist hostlist-exclude ipset ipset-exclude", POPT, " ")
-	for (i = 1; i <= 6; i++) pathopt[POPT[i]] = 1
+	split("hostlist hostlist-exclude hostlist-domains hostlist-exclude-domains hostlist-auto", HL, " ")
+	for (i in HL) hlmap[HL[i]] = i
+	split("ipset ipset-exclude ipset-ip ipset-exclude-ip", IP, " ")
+	for (i in IP) ipmap[IP[i]] = i
+	split("lua-init blob hostlist hostlist-exclude ipset ipset-exclude hostlist-auto", POPT, " ")
+	for (i in POPT) pathopt[POPT[i]] = 1
 	# NOT in pathopt on purpose: hostlist-domains / hostlist-exclude-domains and
 	# *-ip carry the data itself (a comma separated domain or subnet list), not a file
 	# name. Prefixing them with the install root used to turn
@@ -53,13 +53,13 @@ BEGIN {
 	      " payload out-range in-range lua-desync" \
 	      " lua-init lua-gc blob ctrack-disable ctrack-timeouts ipcache-lifetime" \
 	      " ipcache-hostname server filter-mark payload-disable reasm-disable writable", KN, " ")
-	for (i = 1; i <= 60; i++) if (KN[i] != "") KNOWN[KN[i]] = 1
+	for (i in KN) if (KN[i] != "") KNOWN[KN[i]] = 1
 	# blobs nfqws2 creates on its own (ApplyDefaultBlobs + the fake_default_udp used
 	# inside the shipped presets), plus the names the preset's own lua modules build
 	# (custom_funcs.lua: fake_zero64, fake_unknown_256)
 	split("fake_default_tls fake_default_http fake_default_quic fake_default_udp" \
 	      " fake_zero64 fake_unknown_256", BB, " ")
-	for (i = 1; i <= 6; i++) builtin_blob[BB[i]] = 1
+	for (i in BB) builtin_blob[BB[i]] = 1
 	cur = ""
 	nframe = 0
 	nstrat = 0
@@ -101,23 +101,23 @@ function rewrite(o, v,   i, p, d) {
 		i = index(v, ":")
 		if (i == 0) return v
 		if (substr(v, i + 1, 1) != "@") return v          # inline data: leave untouched
-		p = substr(v, i + 2); sub(/[ \t].*$/, "", p)
+		p = substr(v, i + 2)
 		# keep "NAME:" and supply the "@" ourselves through place()
 		return substr(v, 1, i) place("@", p, d)
 	}
 
 	i = index(v, ":@")
 	if (i > 0) {
-		p = substr(v, i + 2); sub(/[ \t].*$/, "", p)
+		p = substr(v, i + 2)
 		return substr(v, 1, i) place("@", p, d)
 	}
 	if (substr(v, 1, 1) == "@") {
-		p = substr(v, 2); sub(/[ \t].*$/, "", p)
+		p = substr(v, 2)
 		return place("@", p, d)
 	}
 	if (v ~ /^0x/) return v
 	if (v ~ /^[A-Za-z]:[\/\\]/) return v
-	p = v; sub(/[ \t].*$/, "", p)
+	p = v
 	return place("", p, d)
 }
 
@@ -157,7 +157,15 @@ function optline(o, v) { return (v == "" ? "--" o : "--" o "=" v) }
 # ------------------------------------------------------------------ frames
 # The options of one frame are buffered; windivert-derived directives may be prepended
 # to that frame once the profile it belongs to is known.
-function push(line) { nframe++; frame[nframe] = line; frame_seen = 1 }
+function push(line) {
+	# nfqws2 receives NFQWS2_OPT through unquoted shell expansion, so a space or tab
+	# inside any value except --name would split it into a separate argument.
+	if (line ~ /[ \t]/ && line !~ /^--name=/) {
+		badspace_n++
+		badspace = badspace "\n#   " line
+	}
+	nframe++; frame[nframe] = line; frame_seen = 1
+}
 
 function flush_frame(   i) {
 	if (nframe == 0) return
@@ -228,7 +236,6 @@ function begin_container(id) {
 	pf_udp = ""
 	pf_payload = ""
 	if (id != "H") nstrat++
-	for (i = 1; i <= 4; i++) { p_hl[i] = 0; p_ip[i] = 0 }
 }
 
 # --lua-init / --blob stay in every mode; "active" makes the one exception that the
@@ -294,12 +301,11 @@ function body(o, v) {
 	if (o == "payload") pf_payload = v
 
 	if (ishl(o)) {
-		p_hl[hlmap[o]] = 1
 		# store the path as it appears in the block (already resolved against dir_lists);
 		# the report prints it verbatim, so no root is prepended twice
 		if (v != "") seen_hl[rewrite(o, v)] = 1
+		if (o == "hostlist-auto") auto_list_seen = 1
 	} else if (isip(o)) {
-		p_ip[ipmap[o]] = 1
 		if (v != "") seen_ip[rewrite(o, v)] = 1
 	}
 
@@ -366,7 +372,11 @@ function addports(spec, udp,   n, i, parts, tok) {
 	# the option list (see begin_container). A name containing blanks is fine here
 	# because nfqws2 ignores the extra words it produces.
 	if (o == "name") { names[cur] = v; push(optline(o, v)); next }
-	if (o == "note" || o == "template" || o == "skip") next
+	if (o == "note" || o == "description" || o == "template" || o == "skip") next
+	if (o == "hostlist-auto-debug" && v !~ /^\//) {
+		autodebug_n++
+		autodebug_list = autodebug_list "\n#   --hostlist-auto-debug=" v
+	}
 	if (o == "wf-raw-part") {
 		d = wfraw(v)
 		if (d == "") {
@@ -566,6 +576,10 @@ END {
 	printf "%s\n", "# Lists to check (must exist and be non-empty, else the strategy is inert):" > rep
 	for (f in seen_ip) printf "#   ipset    %s\n", f > rep
 	for (f in seen_hl) printf "#   hostlist %s\n", f > rep
+	if (auto_list_seen) {
+		print "#" > rep
+		print "# --hostlist-auto files are created/updated by nfqws2; the lists directory must be writable." > rep
+	}
 	if (anystar != "") {
 		print "#" > rep
 		print "# WARNING: a strategy uses a '*' port filter (all ports of that protocol). Windows" > rep
@@ -599,6 +613,12 @@ END {
 		print "#   winws2-to-nfqws2.sh -w /var/lib/zapret2/lua <preset> active" > rep
 		print "# (nfqws2 exits if it cannot use that directory, so it must really work)" > rep
 	}
+	if (autodebug_n > 0) {
+		print "#" > rep
+		printf "# %d relative --hostlist-auto-debug path(s) left as-is; nfqws2\n", autodebug_n > rep
+		print "# resolves them against its working directory. Use an absolute path:" > rep
+		printf "%s\n", autodebug_list > rep
+	}
 	if (mode == "active") {
 		print "#" > rep
 		printf "# active mode: %d lua-init dropped (zapret-lib.lua: the init script passes\n", n_drop_lua > rep
@@ -607,11 +627,22 @@ END {
 		print "# modules and blobs by name, and a missing one makes nfqws2 refuse to start" > rep
 		print "# instead of merely skipping a trick." > rep
 	}
-	if (inline_lua) print "# NOTE: preset carries inline Lua (--lua-init without @); it is kept only in the snapshot." > rep
+	if (inline_lua) print "# NOTE: preset carries inline Lua (--lua-init without @); it is DROPPED, because NFQWS2_OPT cannot carry multi-line Lua safely." > rep
 	if (tpl_used) print "# NOTE: preset uses --template/--import; templates are expanded by winws2 itself, not here." > rep
 	if (skip_used) print "# NOTE: preset marks strategies with --skip; they are converted as they would run on Windows." > rep
 	print "# --------------------------------------------------------------------------" > rep
 	close(rep)
+
+	if (parse_err > 0) {
+		printf "winws2-to-nfqws2: refusing: %d parse error(s) in preset\n", parse_err > "/dev/stderr"
+		print "winws2-to-nfqws2:   fix the malformed line(s) above; nothing was emitted for them" > "/dev/stderr"
+		exit 1
+	}
+	if (badspace_n > 0) {
+		printf "winws2-to-nfqws2: refusing: option value contains spaces/tabs:%s\n", badspace > "/dev/stderr"
+		print "winws2-to-nfqws2:   nfqws2 word-splits NFQWS2_OPT; rename the file or remove spaces" > "/dev/stderr"
+		exit 1
+	}
 
 	# an undefined blob makes nfqws2 abort with "blob not found" at start-up
 	if (badblob_n > 0) {

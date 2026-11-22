@@ -91,9 +91,10 @@ if LC_ALL=C grep -q "$(printf '\r')" "$PRESET" 2>/dev/null; then
 	die "preset has CRLF line endings: run $LIB_DIR/convert-crlf.sh \"$PRESET\" first"
 fi
 
-SCANOUT=$(mktemp "${TMPDIR:-/tmp}/winws2scan.XXXXXX") || die "mktemp failed"
-REPORT=$(mktemp "${TMPDIR:-/tmp}/winws2report.XXXXXX") || die "mktemp failed"
-trap 'rm -f "$SCANOUT" "$REPORT"' EXIT INT TERM
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/winws2.XXXXXX") || die "mktemp failed"
+trap 'rm -rf "$WORK"' EXIT INT TERM
+SCANOUT="$WORK/scan"
+REPORT="$WORK/report"
 
 LC_ALL=C awk -v fname="$(basename "$PRESET")" -f "$SCAN" "$PRESET" > "$SCANOUT" || die "parse failed"
 

@@ -340,6 +340,8 @@ blob/lists; синтаксис Lua не проверяется. При ошиб�
 - кнопка **⬆ Импорт пресета** (или drag&drop `.txt` на неё);
 - пресет конвертируется встроенным `tools/zapret-preset-import`
   (проект `Death-Router/ppe-tracker`, вендорен с attribution);
+  локальные исправления описаны в `tools/zapret-preset-import/PATCHES.md`,
+  регрессионные тесты — `scripts/test-preset-converter.sh`;
 - показывается предпросмотр: число стратегий, порты, отчёт конвертера;
 - **Заменить все стратегии**: глобальные `--lua-init`/`--blob` берутся из
   пресета, `NFQWS2_PORTS_TCP/UDP` **объединяются** с текущими (keepalive не

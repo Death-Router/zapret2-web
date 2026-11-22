@@ -196,7 +196,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.8.1", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.8.2", lifespan=lifespan)
 
 
 def _authorized(header: str | None) -> bool:

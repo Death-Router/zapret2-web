@@ -38,11 +38,14 @@ _PORT_RE = re.compile(
     r"^#\s*NFQWS2_PORTS_(TCP|UDP)=(\S+)\s*$", re.MULTILINE
 )
 _REF_PATTERNS = [
-    (re.compile(r"--lua-init=@([^\s]+)"), "lua"),
-    (re.compile(r"--blob=[^:\s]+:@([^\s]+)"), "bin"),
-    (re.compile(r"--wf-raw-part=@([^\s]+)"), "windivert"),
+    (re.compile(r'--lua-init=@(?:"([^"]+)"|(\S+))'), "lua"),
+    (re.compile(r'--blob=[^:\s]+:@(?:"([^"]+)"|(\S+))'), "bin"),
+    (re.compile(r'--wf-raw-part=@(?:"([^"]+)"|(\S+))'), "windivert"),
 ]
-_LIST_OPT_RE = re.compile(r"(--(?:hostlist|ipset)[a-z-]*)=([^\s]+)")
+_LIST_OPT_RE = re.compile(
+    r"(--(?:hostlist|hostlist-exclude|hostlist-auto|ipset|ipset-exclude))="
+    r'(?:"([^"]+)"|([^\s"]+))'
+)
 _NAME_RE = re.compile(r"^[^\x00/\\]{1,120}$")
 
 
@@ -186,7 +189,7 @@ def asset_refs(text: str) -> list[dict]:
     seen: set[str] = set()
     refs: list[dict] = []
 
-    def add(raw: str, default_kind: str) -> None:
+    def add(raw: str, default_kind: str, optional: bool = False) -> None:
         if raw in seen:
             return
         split = _split_ref(raw, default_kind)
@@ -194,7 +197,14 @@ def asset_refs(text: str) -> list[dict]:
             return
         seen.add(raw)
         kind, rel = split
-        refs.append({"raw": raw, "kind": kind, "rel": rel})
+        refs.append(
+            {
+                "raw": raw,
+                "kind": kind,
+                "rel": rel,
+                "optional": optional,
+            }
+        )
 
     for line in text.splitlines():
         stripped = line.strip()
@@ -202,19 +212,19 @@ def asset_refs(text: str) -> list[dict]:
             continue
         for pattern, default_kind in _REF_PATTERNS:
             for match in pattern.finditer(stripped):
-                add(match.group(1).strip().strip('"'), default_kind)
+                value = match.group(1) or match.group(2)
+                add(value.strip(), default_kind)
         for match in _LIST_OPT_RE.finditer(stripped):
             option = match.group(1)
-            if option.endswith("-domains") or option.endswith("-ip"):
-                continue
-            add(match.group(2).strip().strip('"'), "lists")
+            value = match.group(2) or match.group(3)
+            add(value.strip(), "lists", option == "--hostlist-auto")
     return refs
 
 
 def check_assets(text: str) -> list[str]:
     missing: list[str] = []
     for ref in asset_refs(text):
-        if ref["kind"] == "windivert":
+        if ref["kind"] == "windivert" or ref.get("optional"):
             continue
         target = DATA_ROOT / ref["kind"] / ref["rel"]
         if target.exists():
@@ -238,6 +248,7 @@ def asset_details(text: str) -> list[dict]:
                 if ref["kind"] != "windivert"
                 else ref["raw"],
                 "exists": ref["kind"] == "windivert" or target.exists(),
+                "optional": bool(ref.get("optional")),
             }
         )
     return details
@@ -274,6 +285,8 @@ def convert_preset(data: bytes, filename: str) -> dict:
         raise PresetError("Пресет должен быть в кодировке UTF-8") from exc
 
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text.startswith("\ufeff"):
+        text = text[1:]
     if not text.strip():
         raise PresetError("Пресет пуст")
     if not CONVERTER.exists():
@@ -583,6 +596,13 @@ def _import_one(
 
         if source_data is None:
             if not target.exists():
+                if ref.get("optional"):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    used.add(str(target))
+                    final_text = str(target)
+                    if ref["raw"] != final_text:
+                        rewritten = rewritten.replace(ref["raw"], final_text)
+                    continue
                 missing.append(f"{ref['kind']}/{ref['rel']}")
                 continue
         else:

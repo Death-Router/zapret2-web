@@ -77,16 +77,21 @@ function render(side,   i, j, n, t1, t2, out, cl, ch) {
 		load($2, 1)
 		print render(1)
 	} else if ($1 == "contains") {
-		# every interval of $3 must be covered by $2
+		# every interval of $3 must be covered by the UNION of $2's intervals
 		load($2, 1)
 		load($3, 2)
 		covered = 1
 		for (i = 1; i <= IV_N[2] && covered; i++) {
-			l = IV_LO[2, i]; h = IV_HI[2, i]
-			hit = 0
-			for (j = 1; j <= IV_N[1]; j++)
-				if (IV_LO[1, j] <= l && IV_HI[1, j] >= h) { hit = 1; break }
-			if (!hit) covered = 0
+			l = IV_LO[2, i]; h = IV_HI[2, i]; cur = l
+			while (cur <= h) {
+				nextcur = cur - 1
+				for (j = 1; j <= IV_N[1]; j++)
+					if (IV_LO[1, j] <= cur && IV_HI[1, j] >= cur \
+					    && IV_HI[1, j] > nextcur)
+						nextcur = IV_HI[1, j]
+				if (nextcur < cur) { covered = 0; break }
+				cur = nextcur + 1
+			}
 		}
 		exit covered ? 0 : 1
 	} else {

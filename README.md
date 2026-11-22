@@ -104,11 +104,12 @@ sudo docker compose logs -f
 curl -u admin:пароль http://192.168.10.1:8090/api/status
 ```
 
-### Установка с параметрами: Windows + Linux
+### PROD-архив: сборка и установка
 
-Для нового роутера удобнее два скрипта:
+Собирается минимальный deployment-архив: только образ, установщик,
+параметры и контрольные суммы. Исходники в архив не попадают.
 
-**1. На Windows** — сборка bundle:
+**Windows:**
 
 ```powershell
 .\scripts\build-image.ps1
@@ -118,57 +119,82 @@ curl -u admin:пароль http://192.168.10.1:8090/api/status
 LAN-IP и порт UI, логин и пароль, пути zapret2, каталог данных и бэкапов.
 Пароль можно ввести или сгенерировать. В `dist/` появятся:
 
-- `zapret2-web-*.tar` — готовый образ;
-- `install.env` — все параметры (включая пароль);
+- `zapret2-web-prod-<version>-<platform>.tar.gz` — готовый PROD-архив;
+- `.tar.gz.sha256` — SHA-256 архива;
+- `zapret2-web-*.tar` — образ для `docker load`;
+- `install.env` — параметры (включая пароль и SHA-256 образа);
 - `install-router.sh` — Linux-установщик;
-- `README.txt` — краткая инструкция.
+- `README.txt`, `SHA256SUMS`.
 
 Пароль: 12+ символов `A-Z a-z 0-9 . _ -`. Так он безопасно хранится
 в `.env` без экранирования.
 
-Сразу загрузить и установить:
+Сразу загрузить и установить без ручного копирования:
 
 ```powershell
 .\scripts\build-image.ps1 -Upload
 ```
 
-Автоматический режим без вопросов:
-
-```powershell
-.\scripts\build-image.ps1 -NonInteractive -WebPassword "..." -Upload
-```
-
-Чтобы не оставлять пароль в истории команд, задайте его через окружение:
+Автоматический режим:
 
 ```powershell
 $env:WEB_PASSWORD = "..."
 .\scripts\build-image.ps1 -NonInteractive -Upload
 ```
 
-`dist/` содержит пароль в `install.env` и добавлен в `.gitignore`.
+**Linux:**
 
-**2. Перенос и установка** — если `-Upload` не использовался:
-
-```powershell
-# из PowerShell, вместо <имя>.tar подставьте файл из dist
-ssh oleg@192.168.10.1 "rm -rf /tmp/zapret2-web-bundle && mkdir -p /tmp/zapret2-web-bundle"
-scp dist/install.env dist/install-router.sh dist/<имя>.tar `
-  oleg@192.168.10.1:/tmp/zapret2-web-bundle/
-ssh oleg@192.168.10.1
-sudo bash /tmp/zapret2-web-bundle/install-router.sh
+```bash
+bash scripts/build-image.sh
 ```
+
+Скрипт задаёт те же вопросы и создаёт тот же PROD-архив. Без вопросов:
+
+```bash
+WEB_PASSWORD='...' bash scripts/build-image.sh \
+  --non-interactive --output dist
+```
+
+Если сборка идёт прямо на роутере, можно сразу установить:
+
+```bash
+sudo WEB_PASSWORD='...' bash scripts/build-image.sh \
+  --non-interactive --install
+```
+
+`--install` запускает `install-router.sh` из собранного bundle на этой же
+машине. Для сборки нужен Docker; на медленном канале образ лучше собирать
+на быстрой Windows/Linux-машине.
+
+**Установка на роутер из архива:**
+
+```bash
+sha256sum -c zapret2-web-prod-<version>-<platform>.tar.gz.sha256
+tar -xzf zapret2-web-prod-<version>-<platform>.tar.gz
+cd zapret2-web-prod-<version>-<platform>
+sha256sum -c SHA256SUMS
+sudo bash install-router.sh
+```
+
+Установщик:
+
+- проверяет SHA-256 образа из `install.env` до `docker load`;
+- проверяет Docker, IP, порт, архитектуру и пути;
+- создаёт `/opt/zapret2-web/.env` и `docker-compose.yml`;
+- сохраняет старый `.env` как `.env.bak.*`;
+- запускает контейнер и ждёт `healthy`.
 
 Проверка без изменений:
 
 ```bash
-sudo bash /tmp/zapret2-web-bundle/install-router.sh --dry-run
+sudo bash install-router.sh --dry-run
 ```
 
-Установщик проверяет Docker, IP и порт, создаёт
-`/opt/zapret2-web/.env` и `docker-compose.yml`, загружает образ и ждёт
-статус `healthy`. Повторный запуск обновляет контейнер; старый `.env`
-сохраняется как `.env.bak.*`. Полезные опции: `--image`, `--env`, `--dir`,
-`--force`, `--yes`.
+Альтернатива без архива — скопировать `install.env`, `install-router.sh` и
+`zapret2-web-*.tar` в `/tmp/zapret2-web-bundle` и запустить
+`sudo bash install-router.sh`.
+
+`dist/` содержит пароль в `install.env` и добавлен в `.gitignore`.
 
 ### Медленный Docker Hub
 

@@ -17,7 +17,7 @@ GENERATED_PASSWORD=0
 declare -A CFG=()
 
 ENV_KEYS=(
-    APP_VERSION TARGET_PLATFORM IMAGE_NAME IMAGE_ARCHIVE
+    APP_VERSION TARGET_PLATFORM IMAGE_NAME IMAGE_ARCHIVE IMAGE_SHA256
     CONTAINER_NAME COMPOSE_PROJECT_NAME INSTALL_DIR
     WEB_BIND WEB_PORT WEB_USER WEB_PASSWORD
     ZAPRET_SERVICE CONTROL_MODE CONTROL_TIMEOUT
@@ -313,6 +313,15 @@ validate_config() {
             warn "Сервис ${CFG[ZAPRET_SERVICE]} не active или не найден — UI всё равно установится."
         fi
     fi
+
+    if [[ -n "${CFG[IMAGE_SHA256]:-}" ]]; then
+        command -v sha256sum >/dev/null 2>&1 \
+            || die "Для проверки IMAGE_SHA256 нужен sha256sum"
+        actual="$(sha256sum "$IMAGE_TAR" | awk '{print $1}')"
+        [[ "$actual" == "${CFG[IMAGE_SHA256]}" ]] \
+            || die "SHA256 образа не совпал: ожидался ${CFG[IMAGE_SHA256]}, получен $actual"
+        log "SHA256 образа: ok"
+    fi
 }
 
 prepare_host_dirs() {
@@ -394,6 +403,7 @@ print_summary() {
     printf '\n'
     printf 'Установка:      %s\n' "${CFG[INSTALL_DIR]}"
     printf 'Образ:          %s (%s)\n' "${CFG[IMAGE_NAME]}" "$IMAGE_TAR"
+    printf 'SHA256:         %s\n' "${CFG[IMAGE_SHA256]:-—}"
     printf 'Платформа:      %s\n' "${CFG[TARGET_PLATFORM]:-неизвестна}"
     printf 'UI:             http://%s:%s\n' "${CFG[WEB_BIND]}" "${CFG[WEB_PORT]}"
     printf 'Логин:          %s\n' "${CFG[WEB_USER]}"

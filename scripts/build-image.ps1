@@ -330,9 +330,15 @@ $safeTag = $tagPart -replace '[^A-Za-z0-9_.-]', '_'
 $safePlatform = $Platform -replace '/', '-'
 $imageArchiveName = "zapret2-web-$safeTag-$safePlatform.tar"
 $imageArchive = Join-Path $OutputDir $imageArchiveName
+$bundleName = "zapret2-web-prod-$appVersion-$safePlatform"
+$archiveName = "$bundleName.tar.gz"
+$archivePath = Join-Path $OutputDir $archiveName
 
 if ((Test-Path $imageArchive) -and -not $Force) {
     Fail "Файл уже существует: $imageArchive (используйте -Force для перезаписи)"
+}
+if ((Test-Path $archivePath) -and -not $Force) {
+    Fail "Архив уже существует: $archivePath (используйте -Force для перезаписи)"
 }
 
 # --- подтверждение ------------------------------------------------------
@@ -390,6 +396,8 @@ Write-Host "==> Сохранение образа в $imageArchive" -ForegroundC
 if ($LASTEXITCODE -ne 0) {
     Fail "docker save завершился с ошибкой"
 }
+$imageSha256 = (Get-FileHash $imageArchive -Algorithm SHA256).Hash.ToLower()
+Write-Host "    sha256: $imageSha256"
 
 Copy-Item $InstallerSource (Join-Path $OutputDir "install-router.sh") -Force
 
@@ -399,6 +407,7 @@ $envLines = @(
     "TARGET_PLATFORM=$Platform",
     "IMAGE_NAME=$Image",
     "IMAGE_ARCHIVE=$imageArchiveName",
+    "IMAGE_SHA256=$imageSha256",
     "CONTAINER_NAME=$ContainerName",
     "COMPOSE_PROJECT_NAME=$ContainerName",
     "INSTALL_DIR=$InstallDir",
@@ -426,19 +435,32 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($envPath, (($envLines -join "`n") + "`n"), $utf8NoBom)
 
 $readmeText = @"
-zapret2-web: установка на роутер
-================================
+zapret2-web: PROD-установка на роутер
+=====================================
 
 В комплекте:
   - $imageArchiveName
   - install.env
   - install-router.sh
+  - SHA256SUMS
+  - README.txt
 
-Установка:
-  1. Создайте каталог на роутере и скопируйте файлы:
-       ssh ${SshUser}@${Router} "rm -rf /tmp/zapret2-web-bundle && mkdir -p /tmp/zapret2-web-bundle"
-       scp "$OutputDir\install.env" "$OutputDir\install-router.sh" "$OutputDir\$imageArchiveName" ${SshUser}@${Router}:/tmp/zapret2-web-bundle/
-  2. На роутере:
+Установка из архива:
+  1. Проверьте скачанный архив (файл .sha256 лежит рядом с ним):
+       sha256sum -c $archiveName.sha256
+  2. Распакуйте и проверьте содержимое:
+       tar -xzf $archiveName
+       cd $bundleName
+       sha256sum -c SHA256SUMS
+  3. Установите:
+       sudo bash install-router.sh
+
+Если файлы уже распакованы:
+       sha256sum -c SHA256SUMS
+       sudo bash install-router.sh
+
+Передача без архива:
+       scp install.env install-router.sh $imageArchiveName ${SshUser}@${Router}:/tmp/zapret2-web-bundle/
        ssh ${SshUser}@${Router}
        sudo bash /tmp/zapret2-web-bundle/install-router.sh
 
@@ -447,6 +469,8 @@ zapret2-web: установка на роутер
   Логин:     $WebUser
   Пароль:    в install.env (не публикуйте его)
   Установка: $InstallDir
+  Платформа: $Platform
+  SHA256:    $imageSha256
 
 Проверка:
   cd $InstallDir && sudo docker compose ps
@@ -455,13 +479,51 @@ zapret2-web: установка на роутер
 Примечание: install.env содержит пароль. После установки bundle в /tmp
 можно удалить.
 "@
-[System.IO.File]::WriteAllText((Join-Path $OutputDir "README.txt"), $readmeText, $utf8NoBom)
+$readmePath = Join-Path $OutputDir "README.txt"
+[System.IO.File]::WriteAllText($readmePath, $readmeText, $utf8NoBom)
+
+$installerPath = Join-Path $OutputDir "install-router.sh"
+$sumFiles = @($imageArchiveName, "install.env", "install-router.sh", "README.txt")
+$sumLines = foreach ($name in $sumFiles) {
+    $hash = (Get-FileHash (Join-Path $OutputDir $name) -Algorithm SHA256).Hash.ToLower()
+    "$hash  $name"
+}
+$sumPath = Join-Path $OutputDir "SHA256SUMS"
+[System.IO.File]::WriteAllText($sumPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
+
+$bundleFiles = @($imageArchive, $envPath, $installerPath, $readmePath, $sumPath)
+$stageParent = Join-Path ([System.IO.Path]::GetTempPath()) (
+    "zapret2-web-package-" + [guid]::NewGuid().ToString("N")
+)
+$stage = Join-Path $stageParent $bundleName
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+foreach ($file in $bundleFiles) {
+    Copy-Item $file $stage -Force
+}
+if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
+    Remove-Item $stageParent -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "Не найден tar. Нужен tar.exe (Windows 10+) или Git tar."
+}
+& tar -czf $archivePath -C $stageParent $bundleName
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item $stageParent -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "tar не смог создать $archivePath"
+}
+Remove-Item $stageParent -Recurse -Force -ErrorAction SilentlyContinue
+$archiveHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLower()
+[System.IO.File]::WriteAllText(
+    "$archivePath.sha256",
+    "$archiveHash  $archiveName`n",
+    $utf8NoBom
+)
 
 Write-Host ""
-Write-Host "==> Bundle готов: $OutputDir" -ForegroundColor Green
+Write-Host "==> PROD bundle готов: $OutputDir" -ForegroundColor Green
 Write-Host "    образ:   $imageArchiveName"
 Write-Host "    env:     install.env"
 Write-Host "    install: install-router.sh"
+Write-Host "    архив:   $archiveName"
+Write-Host "    sha256:  $archiveHash"
 
 if ($Upload) {
     if (-not (Get-Command ssh -ErrorAction SilentlyContinue) -or -not (Get-Command scp -ErrorAction SilentlyContinue)) {
@@ -481,9 +543,9 @@ if ($Upload) {
     & ssh @sshArgs $target "rm -rf $bundleRemote && mkdir -p $bundleRemote"
     if ($LASTEXITCODE -ne 0) { Fail "ssh не смог подготовить $bundleRemote" }
 
-    foreach ($file in Get-ChildItem $OutputDir -File) {
-        & scp @sshArgs $file.FullName "${target}:${bundleRemote}/"
-        if ($LASTEXITCODE -ne 0) { Fail "scp не удался: $($file.Name)" }
+    foreach ($file in $bundleFiles) {
+        & scp @sshArgs $file "${target}:${bundleRemote}/"
+        if ($LASTEXITCODE -ne 0) { Fail "scp не удался: $file" }
     }
 
     Write-Host ""
@@ -498,8 +560,13 @@ else {
     $keyArg = if ($SshKey) { "-i `"$SshKey`" " } else { "" }
     Write-Host ""
     Write-Host "Установка вручную:" -ForegroundColor Cyan
+    Write-Host "  архив (рекомендуется): $archivePath"
+    Write-Host "  scp ${keyArg}`"$archivePath`" ${SshUser}@${Router}:/tmp/"
+    Write-Host "  ssh ${keyArg}${SshUser}@${Router} `"tar -xzf /tmp/$archiveName -C /tmp && sudo bash /tmp/$bundleName/install-router.sh`""
+    Write-Host ""
+    Write-Host "  без архива:"
     Write-Host "  ssh ${keyArg}${SshUser}@${Router} `"rm -rf $bundleRemote && mkdir -p $bundleRemote`""
-    Write-Host "  scp ${keyArg}`"$OutputDir\install.env`" `"$OutputDir\install-router.sh`" `"$OutputDir\$imageArchiveName`" ${SshUser}@${Router}:$bundleRemote/"
+    Write-Host "  scp ${keyArg}`"$envPath`" `"$installerPath`" `"$imageArchive`" ${SshUser}@${Router}:$bundleRemote/"
     Write-Host "  ssh ${keyArg}${SshUser}@${Router} `"sudo bash $bundleRemote/install-router.sh`""
     Write-Host ""
     Write-Host "Или запустите этот скрипт с -Upload, чтобы он сделал всё сам." -ForegroundColor DarkGray

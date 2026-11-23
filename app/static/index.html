@@ -317,40 +317,30 @@
   .raw-block[open] > summary { color: var(--text); }
 
   .modal {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-    background: rgba(2,6,10,.72);
-    backdrop-filter: blur(3px);
+    display: block;
+    margin-top: 18px;
   }
   .modal.hidden { display: none; }
   .modal-card {
     width: 100%;
-    max-width: 860px;
-    max-height: calc(100vh - 40px);
-    display: flex;
-    flex-direction: column;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 18px;
-    box-shadow: 0 30px 100px rgba(0,0,0,.6);
-    overflow: hidden;
+    display: block;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
   }
   .modal-head {
-    flex: 0 0 auto;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    padding: 18px 20px 14px;
+    padding: 0 0 14px;
     border-bottom: 1px solid var(--border);
   }
   .modal-head h2 { margin: 0; font-size: 17px; }
   .modal-head .subtitle { margin-top: 3px; }
+  .modal-head-actions { display: flex; align-items: center; gap: 8px; }
   .icon-btn {
     background: none;
     border: 1px solid var(--border);
@@ -389,7 +379,43 @@
   }
   .modal-tab:hover { color: var(--text); }
   .modal-tab.active { color: var(--text); border-bottom-color: var(--blue); }
-  .modal-body { flex: 1 1 auto; min-height: 0; padding: 6px 20px 16px; overflow-y: auto; }
+  .modal-tab.config-tab {
+    margin-left: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+  }
+  .modal-body { padding: 14px 0; overflow: visible; }
+  #schema-body {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  #schema-body .param {
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+  @media (min-width: 760px) {
+    #schema-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (min-width: 1500px) {
+    #schema-body { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .schema-raw { padding-top: 14px; }
+  .schema-raw.hidden { display: none; }
+  #schema-body.hidden { display: none; }
+  #schema-modal .modal-foot.hidden { display: none; }
+  .schema-raw .raw-block {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+  .schema-raw .raw-block > summary { display: none; }
+
   .param { padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,.045); }
   .param:last-child { border-bottom: 0; }
   .param-head {
@@ -458,20 +484,18 @@
     cursor: pointer;
   }
   .modal-foot {
-    flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 10px;
     flex-wrap: wrap;
-    padding: 12px 20px;
+    padding: 12px 0 0;
     border-top: 1px solid var(--border);
   }
   .modal-foot .hint { margin-right: auto; }
   .modal-foot a.hint { text-decoration: none; }
   .modal-foot a.hint:hover { color: var(--text); }
-
-  .strategy-card { max-width: 980px; }
+  .strategy-card { max-width: none; }
   .strategy-toolbar {
     flex: 0 0 auto;
     display: flex;
@@ -715,7 +739,9 @@
       <span class="hint">Все параметры по группам, с подсказками и описаниями из config.default</span>
     </div>
 
-    <details class="raw-block">
+    <div id="inline-views"></div>
+
+    <details class="raw-block" id="raw-editor-block">
       <summary>Raw-редактор (для продвинутых)</summary>
       <div class="toolbar">
         <span class="mono" id="config-path">/opt/zapret2/config</span>
@@ -738,7 +764,7 @@
   <footer>zapret2 web control · v0.8.2</footer>
 </main>
 
-<div class="modal hidden" id="strategy-modal" role="dialog" aria-modal="true" aria-labelledby="strategy-title">
+<div class="modal hidden" id="strategy-modal" role="region" aria-labelledby="strategy-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
       <div>
@@ -767,7 +793,7 @@
   </div>
 </div>
 
-<div class="modal hidden" id="preset-modal" role="dialog" aria-modal="true" aria-labelledby="preset-title">
+<div class="modal hidden" id="preset-modal" role="region" aria-labelledby="preset-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
       <div>
@@ -797,7 +823,7 @@
   </div>
 </div>
 
-<div class="modal hidden" id="list-modal" role="dialog" aria-modal="true" aria-labelledby="list-title">
+<div class="modal hidden" id="list-modal" role="region" aria-labelledby="list-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
       <div>
@@ -823,7 +849,7 @@
   </div>
 </div>
 
-<div class="modal hidden" id="backup-modal" role="dialog" aria-modal="true" aria-labelledby="backup-title">
+<div class="modal hidden" id="backup-modal" role="region" aria-labelledby="backup-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
       <div>
@@ -844,7 +870,7 @@
   </div>
 </div>
 
-<div class="modal hidden" id="schema-modal" role="dialog" aria-modal="true" aria-labelledby="schema-title">
+<div class="modal hidden" id="schema-modal" role="region" aria-labelledby="schema-title">
   <div class="modal-card">
     <div class="modal-head">
       <div>
@@ -854,6 +880,7 @@
       <button class="icon-btn" id="btn-schema-close" title="Закрыть">✕</button>
     </div>
     <nav class="modal-tabs" id="schema-tabs"></nav>
+    <section class="schema-raw hidden" id="schema-raw"></section>
     <div class="modal-body" id="schema-body">загрузка…</div>
     <div class="modal-foot">
       <span class="hint" id="schema-status"></span>
@@ -884,6 +911,61 @@
     generated: "сгенерирован",
     indirect: "косвенный",
   };
+
+  const INLINE_VIEWS = [
+    "schema-modal",
+    "strategy-modal",
+    "preset-modal",
+    "list-modal",
+    "backup-modal",
+  ];
+
+  // The former modal cards are rendered inline in the Settings panel.
+  const inlineHost = $("inline-views");
+  for (const id of INLINE_VIEWS) {
+    const view = $(id);
+    if (view && inlineHost) inlineHost.append(view);
+  }
+
+  // Move the raw config editor into the Parameters view.
+  const rawEditor = $("raw-editor-block");
+  const rawHost = $("schema-raw");
+  if (rawEditor && rawHost) {
+    const summary = rawEditor.querySelector("summary");
+    if (summary) summary.remove();
+    rawEditor.open = true;
+    rawHost.append(rawEditor);
+  }
+
+  function showInlineView(id) {
+    for (const view of INLINE_VIEWS) {
+      const element = $(view);
+      if (element) element.classList.toggle("hidden", view !== id);
+    }
+  }
+
+  function canSwitchInlineView(target) {
+    const current = INLINE_VIEWS.find(
+      (id) => $(id) && !$(id).classList.contains("hidden")
+    );
+    if (!current) return true;
+    let dirty = false;
+    if (current === "schema-modal") {
+      dirty =
+        Object.keys(changesFromDraft()).length > 0 ||
+        (configLoaded && $("config-text").value !== loadedContent);
+    } else if (current === "strategy-modal") {
+      dirty = strategyDirty() || strategyEditFormChanged();
+    } else if (current === "preset-modal") {
+      dirty = presetEditDirty();
+    } else if (current === "list-modal") {
+      dirty = listEditDirty();
+    }
+    return (
+      !dirty ||
+      confirm("Продолжить без сохранения изменений?")
+    );
+  }
 
   let busy = false;
   let lastState = null;
@@ -1130,6 +1212,7 @@
   let schemaData = null;
   let schemaDraft = new Map();
   let schemaGroup = null;
+  let schemaRaw = false;
 
   function schemaEnabled(param) {
     return param.required ? true : param.active;
@@ -1163,20 +1246,42 @@
     );
   }
 
+  function updateSchemaView() {
+    $("schema-raw").classList.toggle("hidden", !schemaRaw);
+    $("schema-body").classList.toggle("hidden", schemaRaw);
+    const foot = document.querySelector("#schema-modal .modal-foot");
+    if (foot) foot.classList.toggle("hidden", schemaRaw);
+    renderSchemaTabs();
+    if (!schemaRaw) renderSchemaBody();
+  }
+
+  function setSchemaRaw(value) {
+    schemaRaw = value;
+    if (value && !configLoaded) loadConfig();
+    updateSchemaView();
+  }
+
   function renderSchemaTabs() {
     const tabs = $("schema-tabs");
     tabs.innerHTML = "";
     for (const group of schemaGroups()) {
       const button = document.createElement("button");
-      button.className = "modal-tab" + (group.id === schemaGroup ? " active" : "");
+      button.className =
+        "modal-tab" + (!schemaRaw && group.id === schemaGroup ? " active" : "");
       button.textContent = group.title;
       button.addEventListener("click", () => {
+        schemaRaw = false;
         schemaGroup = group.id;
-        renderSchemaTabs();
-        renderSchemaBody();
+        updateSchemaView();
       });
       tabs.append(button);
     }
+    const configTab = document.createElement("button");
+    configTab.className =
+      "modal-tab config-tab" + (schemaRaw ? " active" : "");
+    configTab.textContent = "config";
+    configTab.addEventListener("click", () => setSchemaRaw(true));
+    tabs.append(configTab);
   }
 
   function makeOption(select, value, label) {
@@ -1332,16 +1437,10 @@
   }
 
   async function openSchemaModal() {
-    if (configLoaded && $("config-text").value !== loadedContent) {
-      if (
-        !confirm(
-          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть параметры?"
-        )
-      ) {
-        return;
-      }
-    }
-    $("schema-modal").classList.remove("hidden");
+    if (!canSwitchInlineView("schema-modal")) return;
+    showInlineView("schema-modal");
+    schemaRaw = false;
+    updateSchemaView();
     $("schema-body").textContent = "загрузка…";
     $("schema-status").textContent = "";
     try {
@@ -1352,6 +1451,13 @@
   }
 
   function closeSchemaModal() {
+    if (
+      configLoaded &&
+      $("config-text").value !== loadedContent &&
+      !confirm("Закрыть без сохранения изменений в config?")
+    ) {
+      return;
+    }
     if (
       Object.keys(changesFromDraft()).length &&
       !confirm("Закрыть без сохранения изменений?")
@@ -1941,16 +2047,8 @@
   }
 
   async function openStrategyModal() {
-    if (configLoaded && $("config-text").value !== loadedContent) {
-      if (
-        !confirm(
-          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть стратегии?"
-        )
-      ) {
-        return;
-      }
-    }
-    $("strategy-modal").classList.remove("hidden");
+    if (!canSwitchInlineView("strategy-modal")) return;
+    showInlineView("strategy-modal");
     $("strategy-body").textContent = "загрузка…";
     await loadStrategies();
   }
@@ -2379,16 +2477,8 @@
   }
 
   async function openPresetModal() {
-    if (configLoaded && $("config-text").value !== loadedContent) {
-      if (
-        !confirm(
-          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть пресеты?"
-        )
-      ) {
-        return;
-      }
-    }
-    $("preset-modal").classList.remove("hidden");
+    if (!canSwitchInlineView("preset-modal")) return;
+    showInlineView("preset-modal");
     $("preset-body").textContent = "загрузка…";
     await loadPresets();
   }
@@ -2996,7 +3086,8 @@
   }
 
   async function openListModal() {
-    $("list-modal").classList.remove("hidden");
+    if (!canSwitchInlineView("list-modal")) return;
+    showInlineView("list-modal");
     $("list-body").textContent = "загрузка…";
     await loadLists();
   }
@@ -3421,7 +3512,8 @@
   }
 
   async function openBackupModal() {
-    $("backup-modal").classList.remove("hidden");
+    if (!canSwitchInlineView("backup-modal")) return;
+    showInlineView("backup-modal");
     $("backup-body").textContent = "загрузка…";
     await loadBackups();
   }

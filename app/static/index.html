@@ -149,6 +149,22 @@
     display: block; font-size: 10px; text-transform: uppercase;
     letter-spacing: .8px; color: var(--muted); margin-bottom: 3px;
   }
+  .status-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .status-head > span {
+    display: block; font-size: 10px; text-transform: uppercase;
+    letter-spacing: .8px; color: var(--muted);
+  }
+  .status-head .badge {
+    padding: 4px 9px;
+    font-size: 11px;
+    gap: 6px;
+  }
+  .status-head .badge .dot { width: 7px; height: 7px; }
   .metric > b {
     font-size: 12.5px; font-weight: 600; display: block;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -627,8 +643,13 @@
 
     <section class="header-metrics">
       <div class="metric status-metric">
-        <span>Статус</span>
-        <b id="sub-state">—</b>
+        <div class="status-head">
+          <span>Статус</span>
+          <div class="badge" id="state-badge">
+            <span class="dot"></span>
+            <span id="state-text">загрузка…</span>
+          </div>
+        </div>
         <div class="status-actions">
           <button class="btn start" id="btn-start">▶ Запустить</button>
           <button class="btn stop" id="btn-stop">■ Остановить</button>
@@ -642,10 +663,6 @@
 
     <div class="header-tools">
       <div class="header-tools-row">
-        <div class="badge" id="state-badge">
-          <span class="dot"></span>
-          <span id="state-text">загрузка…</span>
-        </div>
         <button class="btn small" id="btn-update-check">Проверить обновления</button>
         <button class="btn small restart" id="btn-update" hidden>Обновить</button>
         <button class="btn small" id="btn-reinstall" hidden>Переустановить</button>
@@ -859,17 +876,6 @@
     deactivating: "останавливается",
     unknown: "неизвестно",
   };
-  const SUB_LABELS = {
-    running: "работает",
-    dead: "остановлен",
-    exited: "завершён",
-    failed: "ошибка",
-    "start-pre": "подготовка",
-    "start-post": "запуск",
-    stop: "остановка",
-    "stop-sigterm": "остановка",
-    "auto-restart": "перезапуск",
-  };
   const UNIT_LABELS = {
     enabled: "включён",
     disabled: "отключён",
@@ -929,7 +935,6 @@
     $("state-badge").title = serviceLabel;
     $("state-badge").className = "badge " + state;
     $("state-text").textContent = STATE_LABELS[state] || state;
-    $("sub-state").textContent = SUB_LABELS[status.sub_state] || status.sub_state || "—";
     $("unit-file").textContent = UNIT_LABELS[status.unit_file_state] || status.unit_file_state || "—";
     $("active-since").textContent = fmtSince(status.active_since);
     $("active-since").title = status.active_since || "";

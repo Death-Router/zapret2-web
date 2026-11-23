@@ -962,18 +962,39 @@
     }
   }
 
-  async function act(action, label) {
-    if (busy) return;
-    if (action !== "start" && !confirm(label + " сервис zapret2?")) return;
+  const SERVICE_ACTIONS = {
+    start: {
+      request: "Запрос на запуск сервиса zapret2",
+      success: "Запуск сервиса zapret2 выполнен успешно.",
+      failure: "Запуск сервиса zapret2 неудачен.",
+    },
+    stop: {
+      confirm: "Остановить сервис zapret2?",
+      request: "Запрос на остановку сервиса zapret2",
+      success: "Остановка сервиса zapret2 выполнена успешно.",
+      failure: "Остановка сервиса zapret2 неудачна.",
+    },
+    restart: {
+      confirm: "Перезапустить сервис zapret2?",
+      request: "Запрос на перезапуск сервиса zapret2",
+      success: "Перезапуск сервиса zapret2 выполнен успешно.",
+      failure: "Перезапуск сервиса zapret2 неудачен.",
+    },
+  };
+
+  async function act(action) {
+    const info = SERVICE_ACTIONS[action];
+    if (!info || busy) return;
+    if (info.confirm && !confirm(info.confirm)) return;
     busy = true;
     applyButtons(lastState);
-    log(label + "…", "pending");
+    log(info.request + "…", "pending");
     try {
       const status = await api("/api/service/" + action, { method: "POST" });
       renderStatus(status);
-      log(label + ": " + (STATE_LABELS[status.state] || status.state), "ok");
+      log(info.success, "ok");
     } catch (error) {
-      log(label + ": ошибка — " + error.message, "err");
+      log(info.failure + " " + error.message, "err");
     } finally {
       busy = false;
       applyButtons(lastState);
@@ -3718,9 +3739,9 @@
 
   // --- запуск ----------------------------------------------------------
 
-  $("btn-start").addEventListener("click", () => act("start", "Запуск"));
-  $("btn-stop").addEventListener("click", () => act("stop", "Остановка"));
-  $("btn-restart").addEventListener("click", () => act("restart", "Перезапуск"));
+  $("btn-start").addEventListener("click", () => act("start"));
+  $("btn-stop").addEventListener("click", () => act("stop"));
+  $("btn-restart").addEventListener("click", () => act("restart"));
   $("btn-clear").addEventListener("click", () => {
     $("log").innerHTML = '<div class="log-empty">пока пусто</div>';
   });

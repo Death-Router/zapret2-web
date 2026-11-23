@@ -488,9 +488,9 @@ def _decode_preset(data: bytes, rel: str) -> str:
 
 def _classify_files(
     files: dict[str, bytes],
-) -> tuple[dict[str, str], dict[tuple[str, str], bytes]]:
-    presets: dict[str, str] = {}
-    assets: dict[tuple[str, str], bytes] = {}
+) -> tuple[dict[str, dict], dict[tuple[str, ...], bytes]]:
+    presets: dict[str, dict] = {}
+    assets: dict[tuple[str, ...], bytes] = {}
     entries: list[tuple[list[str], list[str], bytes]] = []
     has_presets_dir = False
 
@@ -502,24 +502,25 @@ def _classify_files(
             has_presets_dir = True
 
     for parts, lowered, data in entries:
-        # lua/bin/lists — ассеты, даже если внутри лежат *.txt (списки).
-        asset_kind = None
-        for kind in KINDS:
-            if kind in lowered:
-                index = len(lowered) - 1 - lowered[::-1].index(kind)
-                rel = "/".join(parts[index + 1 :])
-                if rel:
-                    assets[(kind, rel)] = data
-                asset_kind = kind
-                break
-        if asset_kind:
-            continue
-
         if "presets" in lowered:
             index = len(lowered) - 1 - lowered[::-1].index("presets")
             rel = "/".join(parts[index + 1 :])
             if rel.lower().endswith(".txt"):
-                presets[rel] = _decode_preset(data, rel)
+                presets[rel] = {
+                    "text": _decode_preset(data, rel),
+                    "base": tuple(parts[:index]),
+                }
+            continue
+
+        # lua/bin/lists — ассеты; сохраняем полный путь, чтобы найти
+        # файл относительно каталога пресета.
+        asset_kind = None
+        for kind in KINDS:
+            if kind in lowered:
+                asset_kind = kind
+                break
+        if asset_kind is not None:
+            assets[tuple(parts)] = data
             continue
 
         # Если выбран корень Zapret GUI, вне presets/ пресетов нет.
@@ -528,22 +529,45 @@ def _classify_files(
 
         if parts and parts[-1].lower().endswith(".txt"):
             rel = "/".join(parts)
-            presets[rel] = _decode_preset(data, rel)
+            presets[rel] = {
+                "text": _decode_preset(data, rel),
+                "base": (),
+            }
 
     return presets, assets
 
 
 def _find_asset(
-    assets: dict[tuple[str, str], bytes], kind: str, rel: str
+    assets: dict[tuple[str, ...], bytes],
+    kind: str,
+    rel: str,
+    base: tuple[str, ...] = (),
 ) -> bytes | None:
-    exact = assets.get((kind, rel))
+    rel_parts = PurePosixPath(rel).parts
+    suffix = (kind, *rel_parts)
+    exact = assets.get(tuple(base) + suffix)
     if exact is not None:
         return exact
-    basename = PurePosixPath(rel).name.lower()
+
+    # Ассеты могли быть выбраны отдельной папкой: ищем по хвосту пути.
     matches = [
         data
-        for (asset_kind, asset_rel), data in assets.items()
-        if asset_kind == kind and PurePosixPath(asset_rel).name.lower() == basename
+        for parts, data in assets.items()
+        if len(parts) >= len(suffix) and parts[-len(suffix) :] == suffix
+    ]
+    if len(matches) == 1:
+        return matches[0]
+
+    # Запасной вариант — уникальное имя файла внутри нужного каталога.
+    basename = rel_parts[-1].lower() if rel_parts else ""
+    if not basename:
+        return None
+    matches = [
+        data
+        for parts, data in assets.items()
+        if parts
+        and parts[-1].lower() == basename
+        and kind in (part.lower() for part in parts)
     ]
     if len(matches) == 1:
         return matches[0]
@@ -573,9 +597,10 @@ def _unique_name(name: str, used: set[str]) -> str:
 def _import_one(
     name: str,
     text: str,
-    assets: dict[tuple[str, str], bytes],
+    assets: dict[tuple[str, ...], bytes],
     overwrite: bool,
     source: str,
+    base: tuple[str, ...] = (),
     validator: Callable[[str, str], None] | None = None,
 ) -> dict:
     path = preset_path(name)
@@ -596,7 +621,7 @@ def _import_one(
         kind = ref["kind"]
         rel = ref["rel"]
         target = DATA_ROOT / kind / rel
-        source_data = _find_asset(assets, kind, rel)
+        source_data = _find_asset(assets, kind, rel, base)
 
         if source_data is None:
             if target.exists():
@@ -696,13 +721,21 @@ def import_tree(
     written: set[str] = set()
     names: set[str] = set()
 
-    for rel, text in sorted(presets.items(), key=lambda item: item[0].lower()):
-        base = PurePosixPath(rel).stem.strip() or "preset"
+    for rel, entry in sorted(presets.items(), key=lambda item: item[0].lower()):
+        text = entry["text"]
+        base_path = entry["base"]
+        stem = PurePosixPath(rel).stem.strip() or "preset"
         try:
-            name = _unique_name(_safe_name(base), names)
+            name = _unique_name(_safe_name(stem), names)
             names.add(name)
             result = _import_one(
-                name, text, assets, overwrite, rel, validator
+                name,
+                text,
+                assets,
+                overwrite,
+                rel,
+                base_path,
+                validator,
             )
             used.update(result.pop("assets_used", []))
             written.update(result.pop("assets_written", []))
@@ -710,9 +743,9 @@ def import_tree(
         except PresetError as exc:
             message = str(exc)
             if "уже существует" in message:
-                skipped.append({"preset": base, "reason": message})
+                skipped.append({"preset": stem, "reason": message})
             else:
-                errors.append({"preset": base, "error": message})
+                errors.append({"preset": stem, "error": message})
 
     return {
         "imported": imported,

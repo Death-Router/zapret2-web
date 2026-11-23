@@ -865,8 +865,9 @@
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
       <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
-      <button class="btn small" id="btn-preset-import-folder" title="Выберите папку с пресетами (*.txt)">⬆ Импорт папки</button>
+      <button class="btn small" id="btn-preset-import-folder" title="Выберите корень Zapret GUI (presets/lua/bin/lists) или папку с пресетами (*.txt)">⬆ Импорт папки</button>
       <input type="file" id="preset-folder" webkitdirectory directory multiple hidden />
+      <input type="file" id="preset-assets-folder" webkitdirectory directory multiple hidden />
       <span class="hint" id="preset-toolbar-status"></span>
     </div>
 
@@ -2704,39 +2705,92 @@
     return many;
   }
 
-  async function importPresetFolder(fileList) {
-    if (presetBusy) return;
-    const selected = [];
-    let totalBytes = 0;
-    for (const file of Array.from(fileList || [])) {
+  let pendingPresetImport = null;
+
+  function presetEntries(fileList) {
+    return Array.from(fileList || []).map((file) => {
       const rel = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
       const parts = rel.split("/").filter(Boolean);
-      const index = parts.findIndex((part) =>
-        PRESET_FOLDER_KINDS.has(part.toLowerCase())
-      );
+      return {
+        file,
+        rel,
+        parts,
+        lowered: parts.map((part) => part.toLowerCase()),
+      };
+    });
+  }
+
+  function collectPresetSelection(fileList) {
+    const entries = presetEntries(fileList);
+    const hasPresetsDir = entries.some((item) =>
+      item.lowered.includes("presets")
+    );
+    if (!hasPresetsDir) {
+      return {
+        presets: entries
+          .filter((item) => item.rel.toLowerCase().endsWith(".txt"))
+          .map(({ file, rel }) => ({ file, rel })),
+        assets: entries
+          .filter((item) =>
+            item.lowered.some((part) => PRESET_FOLDER_KINDS.has(part))
+          )
+          .map(({ file, rel }) => ({ file, rel })),
+        chosen: null,
+      };
+    }
+
+    const candidates = new Set();
+    for (const item of entries) {
+      const index = item.lowered.lastIndexOf("presets");
+      if (index === -1) continue;
+      const rest = item.parts.slice(index + 1);
+      if (!rest.length) continue;
+      if (rest[rest.length - 1].toLowerCase().endsWith(".txt")) {
+        candidates.add(rest.length > 1 ? rest[0] : "");
+      }
+    }
+    const named = [...candidates].filter(Boolean);
+    const chosen =
+      named.find((name) => name.toLowerCase() === "winws2_builtin") ||
+      named.find((name) => name.toLowerCase() === "winws2") ||
+      (named.length === 1 ? named[0] : null);
+
+    const presets = [];
+    const assets = [];
+    for (const item of entries) {
+      const index = item.lowered.lastIndexOf("presets");
       if (index !== -1) {
-        selected.push({
-          file,
-          path: parts.slice(index).join("/"),
-          asset: true,
-        });
-        totalBytes += file.size;
+        const rest = item.parts.slice(index + 1);
+        if (!rest.length) continue;
+        if (!rest[rest.length - 1].toLowerCase().endsWith(".txt")) {
+          continue;
+        }
+        const sub = rest.length > 1 ? rest[0] : "";
+        if (chosen !== null && sub.toLowerCase() !== chosen.toLowerCase()) {
+          continue;
+        }
+        presets.push({ file: item.file, rel: item.rel });
         continue;
       }
-      if (rel.toLowerCase().endsWith(".txt")) {
-        selected.push({ file, path: rel, asset: false });
-        totalBytes += file.size;
+      if (item.lowered.some((part) => PRESET_FOLDER_KINDS.has(part))) {
+        assets.push({ file: item.file, rel: item.rel });
       }
     }
+    return { presets, assets, chosen };
+  }
 
-    const presets = selected.filter((item) => !item.asset);
-    const assets = selected.filter((item) => item.asset);
-    if (!presets.length) {
-      setPresetToolbarStatus("В папке нет пресетов (*.txt).");
-      $("preset-folder").value = "";
-      return;
-    }
+  function collectAssetSelection(fileList) {
+    return presetEntries(fileList)
+      .filter(
+        (item) =>
+          !item.lowered.includes("presets") &&
+          item.lowered.some((part) => PRESET_FOLDER_KINDS.has(part))
+      )
+      .map(({ file, rel }) => ({ file, rel }));
+  }
 
+  async function startPresetImport(presets, assets, totalBytes, chosen) {
+    if (presetBusy) return;
     const summary =
       presets.length +
       " " +
@@ -2754,10 +2808,10 @@
       !confirm(
         "Импортировать " +
           summary +
+          (chosen ? " (подпапка presets/" + chosen + ")" : "") +
           "? Каждый пресет будет проверен через nfqws2 dry-run."
       )
     ) {
-      $("preset-folder").value = "";
       return;
     }
 
@@ -2769,12 +2823,13 @@
         "overwrite",
         $("preset-overwrite").checked ? "true" : "false"
       );
+      const all = [...presets, ...assets];
       form.append(
         "paths",
-        JSON.stringify(selected.map((item) => item.path))
+        JSON.stringify(all.map((item) => item.rel))
       );
-      for (const item of selected) {
-        form.append("files", item.file, item.path);
+      for (const item of all) {
+        form.append("files", item.file, item.rel);
       }
       const response = await fetch("/api/presets/import-folder", {
         method: "POST",
@@ -2814,7 +2869,40 @@
     } finally {
       presetBusy = false;
       $("preset-folder").value = "";
+      $("preset-assets-folder").value = "";
+      pendingPresetImport = null;
     }
+  }
+
+  async function importPresetFolder(fileList) {
+    if (presetBusy) return;
+    const { presets, assets, chosen } = collectPresetSelection(fileList);
+    if (!presets.length) {
+      setPresetToolbarStatus("В папке нет пресетов (*.txt).");
+      $("preset-folder").value = "";
+      return;
+    }
+    const totalBytes = [...presets, ...assets].reduce(
+      (sum, item) => sum + (item.file.size || 0),
+      0
+    );
+    if (!assets.length) {
+      if (
+        confirm(
+          "В папке нет lua/bin/lists. Выбрать отдельно корень Zapret для ассетов?\n" +
+            "Отмена — искать ассеты только в /var/lib/zapret2 и /opt/zapret2."
+        )
+      ) {
+        pendingPresetImport = { presets, totalBytes, chosen };
+        setPresetToolbarStatus(
+          "выберите корень Zapret (lua/bin/lists)…"
+        );
+        $("preset-folder").value = "";
+        $("preset-assets-folder").click();
+        return;
+      }
+    }
+    await startPresetImport(presets, assets, totalBytes, chosen);
   }
 
   $("btn-open-presets").addEventListener("click", openPresetModal);
@@ -2826,6 +2914,28 @@
   });
   $("preset-folder").addEventListener("change", (event) => {
     importPresetFolder(event.target.files);
+  });
+  $("preset-assets-folder").addEventListener("change", async (event) => {
+    const pending = pendingPresetImport;
+    pendingPresetImport = null;
+    const assets = collectAssetSelection(event.target.files);
+    $("preset-assets-folder").value = "";
+    if (!pending) return;
+    if (!assets.length) {
+      setPresetToolbarStatus(
+        "в выбранной папке нет lua/bin/lists — ассеты не выбраны"
+      );
+      return;
+    }
+    const totalBytes =
+      pending.totalBytes +
+      assets.reduce((sum, item) => sum + (item.file.size || 0), 0);
+    await startPresetImport(
+      pending.presets,
+      assets,
+      totalBytes,
+      pending.chosen
+    );
   });
   $("preset-search").addEventListener("input", (event) => {
     presetFilter = event.target.value;

@@ -11,7 +11,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,8 +46,6 @@ from app.lists import (
 )
 from app.presets import (
     DATA_ROOT,
-    MAX_IMPORT_BYTES,
-    MAX_IMPORT_FILES,
     PresetError,
     PresetNotFound,
     clear_active as clear_active_preset,
@@ -55,7 +53,7 @@ from app.presets import (
     copy_preset,
     delete_preset,
     get_active as get_active_preset,
-    import_tree,
+    import_zip,
     list_presets,
     read_preset,
     save_preset,
@@ -812,50 +810,19 @@ def _validate_import_preset(name: str, content: str) -> None:
         )
 
 
-@app.post("/api/presets/import-folder")
-async def preset_import_folder(request: Request) -> dict:
+@app.post("/api/presets/import")
+async def preset_import(
+    file: UploadFile = File(...), overwrite: bool = Form(False)
+) -> dict:
     try:
-        form = await request.form(
-            max_files=MAX_IMPORT_FILES,
-            max_part_size=MAX_IMPORT_BYTES,
-        )
-    except Exception as exc:  # noqa: BLE001 - Starlette raises its own errors
+        data = await file.read()
+    except OSError as exc:
         raise HTTPException(
-            status_code=400,
-            detail=f"Не удалось разобрать загрузку: {exc}",
+            status_code=400, detail=f"Не удалось прочитать ZIP: {exc}"
         ) from exc
-
-    paths_raw = form.get("paths", "[]")
-    try:
-        path_list = json.loads(paths_raw if isinstance(paths_raw, str) else "[]")
-        if not isinstance(path_list, list):
-            path_list = []
-    except ValueError:
-        path_list = []
-
-    overwrite_raw = form.get("overwrite", "false")
-    overwrite = str(overwrite_raw).lower() in ("1", "true", "yes", "on")
-
-    tree: dict[str, bytes] = {}
-    for index, upload in enumerate(form.getlist("files")):
-        relative = (
-            path_list[index]
-            if index < len(path_list)
-            else (getattr(upload, "filename", "") or "")
-        )
-        if not relative or not hasattr(upload, "read"):
-            continue
-        try:
-            tree[str(relative)] = await upload.read()
-        except OSError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Не удалось прочитать {relative}: {exc}",
-            ) from exc
-
     try:
         return await run_in_threadpool(
-            import_tree, tree, overwrite, validator=_validate_import_preset
+            import_zip, data, overwrite, validator=_validate_import_preset
         )
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

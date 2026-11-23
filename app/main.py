@@ -267,7 +267,10 @@ def logs(lines: int = 200) -> dict:
 
 @app.get("/api/version")
 def version_info() -> dict:
-    payload: dict = {"updater_available": True}
+    payload: dict = {
+        "updater_available": True,
+        "web_version": app.version,
+    }
     try:
         payload.update(control.version())
     except ControlError as exc:

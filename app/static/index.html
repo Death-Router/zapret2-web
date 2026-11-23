@@ -38,7 +38,7 @@
   }
   header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
@@ -54,7 +54,39 @@
     box-shadow: 0 8px 24px rgba(88,166,255,.25);
   }
   h1 { margin: 0; font-size: 20px; letter-spacing: .2px; }
-  .subtitle { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .subtitle {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .subtitle .sep { opacity: .55; }
+  .header-tools {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 420px;
+    max-width: 620px;
+  }
+  .header-tools-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .update-info {
+    max-width: 100%;
+    text-align: right;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  #update-info:empty { display: none; }
   .badge {
     display: inline-flex; align-items: center; gap: 8px;
     padding: 8px 14px; border-radius: 999px;
@@ -246,19 +278,6 @@
     tab-size: 2;
   }
   .editor:disabled { opacity: .6; }
-
-  .system {
-    margin-top: 20px;
-    padding: 14px;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--panel-2);
-  }
-  .system-row {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    font-size: 13px;
-  }
-  .system-row b { font-weight: 600; }
 
   .raw-block {
     margin-top: 12px;
@@ -558,6 +577,12 @@
     color: var(--muted);
     font-size: 11.5px;
   }
+  @media (max-width: 760px) {
+    header { align-items: flex-start; }
+    .header-tools { align-items: flex-start; flex: 1 1 100%; max-width: 100%; }
+    .header-tools-row { justify-content: flex-start; }
+    .update-info { text-align: left; }
+  }
   @media (max-width: 560px) {
     .app { padding: 16px 12px 12px; }
     .service-log { height: 260px; }
@@ -571,13 +596,25 @@
     <div class="brand">
       <div class="logo">Z2</div>
       <div>
-        <h1>zapret2</h1>
-        <p class="subtitle" id="service-name">systemd-сервис</p>
+        <h1>zapret2 web-control</h1>
+        <p class="subtitle">
+          <span id="web-version">zapret2-web —</span>
+          <span class="sep">·</span>
+          <span>zapret2 <b id="zapret-version">—</b></span>
+        </p>
       </div>
     </div>
-    <div class="badge" id="state-badge">
-      <span class="dot"></span>
-      <span id="state-text">загрузка…</span>
+    <div class="header-tools">
+      <div class="header-tools-row">
+        <div class="badge" id="state-badge">
+          <span class="dot"></span>
+          <span id="state-text">загрузка…</span>
+        </div>
+        <button class="btn small" id="btn-update-check">Проверить обновления</button>
+        <button class="btn small restart" id="btn-update" hidden>Обновить</button>
+        <button class="btn small" id="btn-reinstall" hidden>Переустановить</button>
+      </div>
+      <div class="hint update-info" id="update-info"></div>
     </div>
   </header>
 
@@ -607,17 +644,6 @@
         <button class="link" id="btn-clear">очистить</button>
       </div>
       <div class="log-body" id="log"><div class="log-empty">пока пусто</div></div>
-    </section>
-
-    <section class="system">
-      <div class="system-row">
-        <span class="hint">Версия zapret2:</span>
-        <b id="version">—</b>
-        <button class="btn small" id="btn-update-check">Проверить обновления</button>
-        <button class="btn small restart" id="btn-update" hidden>Обновить</button>
-        <button class="btn small" id="btn-reinstall" hidden>Переустановить</button>
-      </div>
-      <div class="hint" id="update-info" style="margin-top:8px"></div>
     </section>
   </section>
 
@@ -874,9 +900,10 @@
   function renderStatus(status) {
     const state = status.state || "unknown";
     lastState = state;
-    $("service-name").textContent = status.service
+    const serviceLabel = status.service
       ? status.service + " · systemd"
       : "systemd-сервис";
+    $("state-badge").title = serviceLabel;
     $("state-badge").className = "badge " + state;
     $("state-text").textContent = STATE_LABELS[state] || state;
     $("sub-state").textContent = SUB_LABELS[status.sub_state] || status.sub_state || "—";
@@ -3538,10 +3565,14 @@
     try {
       const data = await api("/api/version");
       versionData = data;
-      $("version").textContent = data.version || "недоступно";
-      $("version").title = data.raw || "";
+      const zapretVersion = data.version || "недоступно";
+      $("zapret-version").textContent = zapretVersion;
+      $("web-version").textContent = data.web_version
+        ? "zapret2-web v" + data.web_version
+        : "zapret2-web —";
     } catch (error) {
-      $("version").textContent = "недоступно";
+      $("zapret-version").textContent = "недоступно";
+      $("web-version").textContent = "zapret2-web —";
     }
   }
 

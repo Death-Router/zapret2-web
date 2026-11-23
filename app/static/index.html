@@ -587,7 +587,7 @@
 
   <section class="panel active" id="panel-control">
     <section class="meta">
-      <div><span>Подсостояние</span><b id="sub-state">—</b></div>
+      <div><span>Статус</span><b id="sub-state">—</b></div>
       <div><span>Автозапуск</span><b id="unit-file">—</b></div>
       <div><span>Активен с</span><b id="active-since">—</b></div>
       <div><span>Режим</span><b id="mode">—</b></div>
@@ -639,7 +639,7 @@
 
   <section class="panel" id="panel-config">
     <div class="toolbar">
-      <button class="btn start" id="btn-open-schema">⚙ Графический редактор</button>
+      <button class="btn start" id="btn-open-schema">⚙ Параметры</button>
       <button class="btn" id="btn-open-strategies">☰ Стратегии <span id="strategy-count-badge"></span></button>
       <button class="btn" id="btn-open-presets">▤ Пресеты <span id="preset-count-badge"></span></button>
       <button class="btn" id="btn-open-lists">▦ Списки <span id="list-count-badge"></span></button>
@@ -1047,7 +1047,7 @@
   $("btn-config-save-restart").addEventListener("click", () => saveConfig(true));
   $("btn-config-reload").addEventListener("click", loadConfig);
 
-  // --- графический редактор параметров ---------------------------------
+  // --- параметры конфига -----------------------------------------------
 
   let schemaData = null;
   let schemaDraft = new Map();
@@ -1257,7 +1257,7 @@
     if (configLoaded && $("config-text").value !== loadedContent) {
       if (
         !confirm(
-          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть графический редактор?"
+          "Несохранённые изменения в raw-редакторе будут потеряны. Открыть параметры?"
         )
       ) {
         return;

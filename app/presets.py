@@ -322,10 +322,13 @@ def convert_preset(data: bytes, filename: str) -> dict:
             ) from exc
 
         if proc.returncode != 0:
-            message = ((proc.stderr or "") + (proc.stdout or "")).strip()
+            stderr = (proc.stderr or "").strip()
+            stdout = (proc.stdout or "").strip()
+            message = stderr or stdout
+            detail = message[-4000:]
             raise PresetError(
-                message[-4000:]
-                or f"Конвертер завершился с кодом {proc.returncode}"
+                f"Конвертер завершился с кодом {proc.returncode}: "
+                + (detail or "нет вывода")
             )
 
         try:
@@ -584,7 +587,6 @@ def _import_one(
     missing: list[str] = []
     used: set[str] = set()
     written: set[str] = set()
-    slug = _safe_name(name)
     rewritten = text
 
     for ref in refs:
@@ -615,7 +617,7 @@ def _import_one(
                         DATA_ROOT
                         / ref["kind"]
                         / "_presets"
-                        / slug
+                        / _sha256(source_data)[:16]
                         / ref["rel"]
                     )
                     _atomic_write_bytes(target, source_data)

@@ -405,7 +405,7 @@
   .schema-raw { padding-top: 14px; }
   .schema-raw.hidden { display: none; }
   #schema-body.hidden { display: none; }
-  #schema-modal .modal-foot.hidden { display: none; }
+  #schema-modal .modal-actions.hidden { display: none; }
   .schema-raw .raw-block {
     margin: 0;
     padding: 0;
@@ -482,18 +482,17 @@
     color: var(--muted);
     cursor: pointer;
   }
-  .modal-foot {
+  .modal-actions {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
     gap: 10px;
     flex-wrap: wrap;
-    padding: 12px 0 0;
-    border-top: 1px solid var(--border);
+    padding: 10px 0 12px;
   }
-  .modal-foot .hint { margin-right: auto; }
-  .modal-foot a.hint { text-decoration: none; }
-  .modal-foot a.hint:hover { color: var(--text); }
+  .modal-actions .hint { margin-right: auto; }
+  .modal-actions a.hint { text-decoration: none; }
+  .modal-actions a.hint:hover { color: var(--text); }
+  .modal-actions.hidden { display: none; }
   .strategy-card { max-width: none; }
   .strategy-toolbar {
     flex: 0 0 auto;
@@ -771,13 +770,13 @@
         <span class="mono" id="config-path">/opt/zapret2/config</span>
         <span class="hint" id="config-meta"></span>
       </div>
-      <textarea class="editor" id="config-text" spellcheck="false" disabled>загрузка…</textarea>
-      <div class="toolbar">
+      <div class="modal-actions">
+        <span class="hint" id="config-status"></span>
         <button class="btn start" id="btn-config-save" disabled>Сохранить</button>
         <button class="btn restart" id="btn-config-save-restart" disabled>Сохранить и перезапустить</button>
         <button class="btn" id="btn-config-reload">Отменить</button>
-        <span class="hint" id="config-status"></span>
       </div>
+      <textarea class="editor" id="config-text" spellcheck="false" disabled>загрузка…</textarea>
       <p class="hint">
         Перед сохранением создаётся резервная копия <span class="mono">config.bak.…</span>
         и проверяется синтаксис через <span class="mono">sh -n</span>.
@@ -798,6 +797,13 @@
       <button class="icon-btn" id="btn-strategy-close" title="Закрыть">✕</button>
     </div>
 
+    <div class="modal-actions">
+      <span class="hint" id="strategy-status"></span>
+      <button class="btn small" id="btn-strategy-reload">Отменить</button>
+      <button class="btn small" id="btn-strategy-save" disabled>Сохранить</button>
+      <button class="btn small apply" id="btn-strategy-apply" disabled title="Сохранить стратегии и перезапустить zapret2">Применить</button>
+    </div>
+
     <div class="strategy-toolbar" id="strategy-toolbar">
       <input type="search" id="strategy-search" placeholder="Поиск: имя, порт, hostlist…" />
       <button class="btn small" id="btn-strategy-create">＋ Создать</button>
@@ -807,13 +813,6 @@
     </div>
 
     <div class="modal-body" id="strategy-body">загрузка…</div>
-
-    <div class="modal-foot">
-      <span class="hint" id="strategy-status"></span>
-      <button class="btn small" id="btn-strategy-reload">Отменить</button>
-      <button class="btn small" id="btn-strategy-save" disabled>Сохранить</button>
-      <button class="btn small apply" id="btn-strategy-apply" disabled title="Сохранить стратегии и перезапустить zapret2">Применить</button>
-    </div>
   </div>
 </div>
 
@@ -827,6 +826,12 @@
       <button class="icon-btn" id="btn-preset-close" title="Закрыть">✕</button>
     </div>
 
+    <div class="modal-actions">
+      <span class="hint" id="preset-status"></span>
+      <button class="btn small" id="btn-preset-reload">Обновить</button>
+      <button class="btn small" id="btn-preset-close-foot">Закрыть</button>
+    </div>
+
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
       <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
@@ -838,12 +843,6 @@
     </div>
 
     <div class="modal-body" id="preset-body">загрузка…</div>
-
-    <div class="modal-foot">
-      <span class="hint" id="preset-status"></span>
-      <button class="btn small" id="btn-preset-reload">Обновить</button>
-      <button class="btn small" id="btn-preset-close-foot">Закрыть</button>
-    </div>
   </div>
 </div>
 
@@ -857,19 +856,19 @@
       <button class="icon-btn" id="btn-list-close" title="Закрыть">✕</button>
     </div>
 
+    <div class="modal-actions">
+      <span class="hint" id="list-status"></span>
+      <button class="btn small" id="btn-list-reload">Обновить</button>
+      <button class="btn small" id="btn-list-close-foot">Закрыть</button>
+    </div>
+
     <div class="strategy-toolbar" id="list-toolbar">
       <input type="search" id="list-search" placeholder="Поиск списка…" />
       <button class="btn small" id="btn-list-create">＋ Создать</button>
-      <button class="btn small" id="btn-list-reload">Обновить</button>
       <span class="hint" id="list-toolbar-status"></span>
     </div>
 
     <div class="modal-body" id="list-body">загрузка…</div>
-
-    <div class="modal-foot">
-      <span class="hint" id="list-status"></span>
-      <button class="btn small" id="btn-list-close-foot">Закрыть</button>
-    </div>
   </div>
 </div>
 
@@ -883,14 +882,14 @@
       <button class="icon-btn" id="btn-backup-close" title="Закрыть">✕</button>
     </div>
 
-    <nav class="modal-tabs" id="backup-tabs"></nav>
-    <div class="modal-body" id="backup-body">загрузка…</div>
-
-    <div class="modal-foot">
+    <div class="modal-actions">
       <span class="hint" id="backup-status"></span>
       <button class="btn small" id="btn-backup-reload">Обновить</button>
       <button class="btn small" id="btn-backup-close-foot">Закрыть</button>
     </div>
+
+    <nav class="modal-tabs" id="backup-tabs"></nav>
+    <div class="modal-body" id="backup-body">загрузка…</div>
   </div>
 </div>
 
@@ -903,16 +902,18 @@
       </div>
       <button class="icon-btn" id="btn-schema-close" title="Закрыть">✕</button>
     </div>
-    <nav class="modal-tabs" id="schema-tabs"></nav>
-    <section class="schema-raw hidden" id="schema-raw"></section>
-    <div class="modal-body" id="schema-body">загрузка…</div>
-    <div class="modal-foot">
+
+    <div class="modal-actions">
       <span class="hint" id="schema-status"></span>
       <a class="hint" id="schema-source" href="https://github.com/bol-van/zapret2/blob/master/config.default" target="_blank" rel="noopener">описания в репозитории</a>
       <button class="btn small" id="btn-schema-reset">Сбросить</button>
       <button class="btn small" id="btn-schema-save" disabled>Сохранить</button>
       <button class="btn small apply" id="btn-schema-apply" disabled title="Сохранить конфиг и перезапустить zapret2">Применить</button>
     </div>
+
+    <nav class="modal-tabs" id="schema-tabs"></nav>
+    <section class="schema-raw hidden" id="schema-raw"></section>
+    <div class="modal-body" id="schema-body">загрузка…</div>
   </div>
 </div>
 
@@ -1275,8 +1276,8 @@
   function updateSchemaView() {
     $("schema-raw").classList.toggle("hidden", !schemaRaw);
     $("schema-body").classList.toggle("hidden", schemaRaw);
-    const foot = document.querySelector("#schema-modal .modal-foot");
-    if (foot) foot.classList.toggle("hidden", schemaRaw);
+    const actions = document.querySelector("#schema-modal .modal-actions");
+    if (actions) actions.classList.toggle("hidden", schemaRaw);
     renderSchemaTabs();
     if (!schemaRaw) renderSchemaBody();
   }

@@ -332,15 +332,48 @@
   }
   .modal-head {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    align-items: center;
     gap: 12px;
-    padding: 0 0 14px;
+    padding: 0 0 12px;
     border-bottom: 1px solid var(--border);
   }
-  .modal-head h2 { margin: 0; font-size: 17px; }
-  .modal-head .subtitle { margin-top: 3px; }
-  .modal-head-actions { display: flex; align-items: center; gap: 8px; }
+  .modal-head-main {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+    margin-right: auto;
+  }
+  .modal-head h2 { margin: 0; font-size: 17px; white-space: nowrap; }
+  .modal-head .subtitle {
+    margin: 0;
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .modal-head-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+  .modal-head-actions .hint { margin-right: 4px; }
+  .modal-head-actions.hidden { display: none; }
+  @media (max-width: 760px) {
+    .modal-head { flex-wrap: wrap; }
+    .modal-head-main { order: 1; flex: 1 1 auto; }
+    .modal-head > .icon-btn { order: 2; margin-left: auto; }
+    .modal-head-actions {
+      order: 3;
+      flex: 1 1 100%;
+      justify-content: flex-start;
+      margin-left: 0;
+    }
+  }
   .icon-btn {
     background: none;
     border: 1px solid var(--border);
@@ -405,7 +438,6 @@
   .schema-raw { padding-top: 14px; }
   .schema-raw.hidden { display: none; }
   #schema-body.hidden { display: none; }
-  #schema-modal .modal-actions.hidden { display: none; }
   .schema-raw .raw-block {
     margin: 0;
     padding: 0;
@@ -790,18 +822,17 @@
 <div class="modal hidden" id="strategy-modal" role="region" aria-labelledby="strategy-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
-      <div>
+      <div class="modal-head-main">
         <h2 id="strategy-title">Стратегии nfqws2</h2>
         <p class="subtitle" id="strategy-subtitle">—</p>
       </div>
+      <div class="modal-head-actions">
+        <span class="hint" id="strategy-status"></span>
+        <button class="btn small" id="btn-strategy-reload">Отменить</button>
+        <button class="btn small" id="btn-strategy-save" disabled>Сохранить</button>
+        <button class="btn small apply" id="btn-strategy-apply" disabled title="Сохранить стратегии и перезапустить zapret2">Применить</button>
+      </div>
       <button class="icon-btn" id="btn-strategy-close" title="Закрыть">✕</button>
-    </div>
-
-    <div class="modal-actions">
-      <span class="hint" id="strategy-status"></span>
-      <button class="btn small" id="btn-strategy-reload">Отменить</button>
-      <button class="btn small" id="btn-strategy-save" disabled>Сохранить</button>
-      <button class="btn small apply" id="btn-strategy-apply" disabled title="Сохранить стратегии и перезапустить zapret2">Применить</button>
     </div>
 
     <div class="strategy-toolbar" id="strategy-toolbar">
@@ -819,17 +850,16 @@
 <div class="modal hidden" id="preset-modal" role="region" aria-labelledby="preset-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
-      <div>
+      <div class="modal-head-main">
         <h2 id="preset-title">Пресеты zapret2</h2>
         <p class="subtitle" id="preset-subtitle">—</p>
       </div>
+      <div class="modal-head-actions">
+        <span class="hint" id="preset-status"></span>
+        <button class="btn small" id="btn-preset-reload">Обновить</button>
+        <button class="btn small" id="btn-preset-close-foot">Закрыть</button>
+      </div>
       <button class="icon-btn" id="btn-preset-close" title="Закрыть">✕</button>
-    </div>
-
-    <div class="modal-actions">
-      <span class="hint" id="preset-status"></span>
-      <button class="btn small" id="btn-preset-reload">Обновить</button>
-      <button class="btn small" id="btn-preset-close-foot">Закрыть</button>
     </div>
 
     <div class="strategy-toolbar" id="preset-toolbar">
@@ -849,17 +879,16 @@
 <div class="modal hidden" id="list-modal" role="region" aria-labelledby="list-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
-      <div>
+      <div class="modal-head-main">
         <h2 id="list-title">Списки zapret2</h2>
         <p class="subtitle" id="list-subtitle">—</p>
       </div>
+      <div class="modal-head-actions">
+        <span class="hint" id="list-status"></span>
+        <button class="btn small" id="btn-list-reload">Обновить</button>
+        <button class="btn small" id="btn-list-close-foot">Закрыть</button>
+      </div>
       <button class="icon-btn" id="btn-list-close" title="Закрыть">✕</button>
-    </div>
-
-    <div class="modal-actions">
-      <span class="hint" id="list-status"></span>
-      <button class="btn small" id="btn-list-reload">Обновить</button>
-      <button class="btn small" id="btn-list-close-foot">Закрыть</button>
     </div>
 
     <div class="strategy-toolbar" id="list-toolbar">
@@ -875,17 +904,16 @@
 <div class="modal hidden" id="backup-modal" role="region" aria-labelledby="backup-title">
   <div class="modal-card strategy-card">
     <div class="modal-head">
-      <div>
+      <div class="modal-head-main">
         <h2 id="backup-title">Бэкапы и восстановление</h2>
         <p class="subtitle" id="backup-subtitle">—</p>
       </div>
+      <div class="modal-head-actions">
+        <span class="hint" id="backup-status"></span>
+        <button class="btn small" id="btn-backup-reload">Обновить</button>
+        <button class="btn small" id="btn-backup-close-foot">Закрыть</button>
+      </div>
       <button class="icon-btn" id="btn-backup-close" title="Закрыть">✕</button>
-    </div>
-
-    <div class="modal-actions">
-      <span class="hint" id="backup-status"></span>
-      <button class="btn small" id="btn-backup-reload">Обновить</button>
-      <button class="btn small" id="btn-backup-close-foot">Закрыть</button>
     </div>
 
     <nav class="modal-tabs" id="backup-tabs"></nav>
@@ -896,19 +924,18 @@
 <div class="modal hidden" id="schema-modal" role="region" aria-labelledby="schema-title">
   <div class="modal-card">
     <div class="modal-head">
-      <div>
+      <div class="modal-head-main">
         <h2 id="schema-title">Параметры конфига</h2>
         <p class="subtitle mono" id="schema-path">/opt/zapret2/config</p>
       </div>
+      <div class="modal-head-actions" id="schema-actions">
+        <span class="hint" id="schema-status"></span>
+        <a class="hint" id="schema-source" href="https://github.com/bol-van/zapret2/blob/master/config.default" target="_blank" rel="noopener">описания в репозитории</a>
+        <button class="btn small" id="btn-schema-reset">Сбросить</button>
+        <button class="btn small" id="btn-schema-save" disabled>Сохранить</button>
+        <button class="btn small apply" id="btn-schema-apply" disabled title="Сохранить конфиг и перезапустить zapret2">Применить</button>
+      </div>
       <button class="icon-btn" id="btn-schema-close" title="Закрыть">✕</button>
-    </div>
-
-    <div class="modal-actions">
-      <span class="hint" id="schema-status"></span>
-      <a class="hint" id="schema-source" href="https://github.com/bol-van/zapret2/blob/master/config.default" target="_blank" rel="noopener">описания в репозитории</a>
-      <button class="btn small" id="btn-schema-reset">Сбросить</button>
-      <button class="btn small" id="btn-schema-save" disabled>Сохранить</button>
-      <button class="btn small apply" id="btn-schema-apply" disabled title="Сохранить конфиг и перезапустить zapret2">Применить</button>
     </div>
 
     <nav class="modal-tabs" id="schema-tabs"></nav>
@@ -1276,8 +1303,7 @@
   function updateSchemaView() {
     $("schema-raw").classList.toggle("hidden", !schemaRaw);
     $("schema-body").classList.toggle("hidden", schemaRaw);
-    const actions = document.querySelector("#schema-modal .modal-actions");
-    if (actions) actions.classList.toggle("hidden", schemaRaw);
+    $("schema-actions").classList.toggle("hidden", schemaRaw);
     renderSchemaTabs();
     if (!schemaRaw) renderSchemaBody();
   }

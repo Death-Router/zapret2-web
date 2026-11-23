@@ -379,8 +379,7 @@
   }
   .modal-tab:hover { color: var(--text); }
   .modal-tab.active { color: var(--text); border-bottom-color: var(--blue); }
-  .modal-tab.config-tab {
-    margin-left: auto;
+  .modal-tab.raw-tab {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11.5px;
   }
@@ -1241,8 +1240,10 @@
 
   function schemaGroups() {
     if (!schemaData) return [];
-    return schemaData.groups.filter((group) =>
-      schemaData.params.some((param) => param.group === group.id)
+    return schemaData.groups.filter(
+      (group) =>
+        group.id !== "strategy" &&
+        schemaData.params.some((param) => param.group === group.id)
     );
   }
 
@@ -1276,12 +1277,12 @@
       });
       tabs.append(button);
     }
-    const configTab = document.createElement("button");
-    configTab.className =
-      "modal-tab config-tab" + (schemaRaw ? " active" : "");
-    configTab.textContent = "config";
-    configTab.addEventListener("click", () => setSchemaRaw(true));
-    tabs.append(configTab);
+    const rawTab = document.createElement("button");
+    rawTab.className =
+      "modal-tab raw-tab" + (schemaRaw ? " active" : "");
+    rawTab.textContent = "raw редактор";
+    rawTab.addEventListener("click", () => setSchemaRaw(true));
+    tabs.append(rawTab);
   }
 
   function makeOption(select, value, label) {

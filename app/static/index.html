@@ -2532,6 +2532,8 @@
   async function openPresetModal() {
     if (!canSwitchInlineView("preset-modal")) return;
     showInlineView("preset-modal");
+    $("btn-preset-assets").hidden = true;
+    pendingPresetImport = null;
     $("preset-body").textContent = "загрузка…";
     await loadPresets();
   }
@@ -2543,6 +2545,8 @@
     ) {
       return;
     }
+    $("btn-preset-assets").hidden = true;
+    pendingPresetImport = null;
     $("preset-modal").classList.add("hidden");
   }
 

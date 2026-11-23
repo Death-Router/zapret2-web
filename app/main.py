@@ -11,7 +11,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,6 +46,8 @@ from app.lists import (
 )
 from app.presets import (
     DATA_ROOT,
+    MAX_IMPORT_BYTES,
+    MAX_IMPORT_FILES,
     PresetError,
     PresetNotFound,
     clear_active as clear_active_preset,
@@ -811,26 +813,37 @@ def _validate_import_preset(name: str, content: str) -> None:
 
 
 @app.post("/api/presets/import-folder")
-async def preset_import_folder(
-    files: list[UploadFile] = File(...),
-    paths: str = Form("[]"),
-    overwrite: bool = Form(False),
-) -> dict:
+async def preset_import_folder(request: Request) -> dict:
     try:
-        path_list = json.loads(paths)
+        form = await request.form(
+            max_files=MAX_IMPORT_FILES,
+            max_part_size=MAX_IMPORT_BYTES,
+        )
+    except Exception as exc:  # noqa: BLE001 - Starlette raises its own errors
+        raise HTTPException(
+            status_code=400,
+            detail=f"Не удалось разобрать загрузку: {exc}",
+        ) from exc
+
+    paths_raw = form.get("paths", "[]")
+    try:
+        path_list = json.loads(paths_raw if isinstance(paths_raw, str) else "[]")
         if not isinstance(path_list, list):
             path_list = []
     except ValueError:
         path_list = []
 
+    overwrite_raw = form.get("overwrite", "false")
+    overwrite = str(overwrite_raw).lower() in ("1", "true", "yes", "on")
+
     tree: dict[str, bytes] = {}
-    for index, upload in enumerate(files):
+    for index, upload in enumerate(form.getlist("files")):
         relative = (
             path_list[index]
             if index < len(path_list)
-            else (upload.filename or "")
+            else (getattr(upload, "filename", "") or "")
         )
-        if not relative:
+        if not relative or not hasattr(upload, "read"):
             continue
         try:
             tree[str(relative)] = await upload.read()

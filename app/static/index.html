@@ -865,10 +865,8 @@
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
       <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
-      <button class="btn small" id="btn-preset-import-folder" title="Выберите корень папки Zapret GUI (presets/lua/bin/lists)">⬆ Импорт папки</button>
-      <button class="btn small" id="btn-preset-import" title="Запасной вариант: ZIP с presets/lua/bin/lists">ZIP</button>
+      <button class="btn small" id="btn-preset-import-folder" title="Выберите папку с пресетами (*.txt)">⬆ Импорт папки</button>
       <input type="file" id="preset-folder" webkitdirectory directory multiple hidden />
-      <input type="file" id="preset-file" accept=".zip,application/zip" hidden />
       <span class="hint" id="preset-toolbar-status"></span>
     </div>
 
@@ -2694,57 +2692,17 @@
     }
   }
 
-  async function importPresetZip(file) {
-    if (presetBusy) return;
-    presetBusy = true;
-    setPresetToolbarStatus("импорт " + file.name + "…");
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append(
-        "overwrite",
-        $("preset-overwrite").checked ? "true" : "false"
-      );
-      const response = await fetch("/api/presets/import", {
-        method: "POST",
-        body: form,
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || "HTTP " + response.status);
-      }
-      const summary =
-        "импортировано " +
-        data.imported.length +
-        ", пропущено " +
-        data.skipped.length +
-        ", ошибок " +
-        data.errors.length +
-        ", ассетов: " +
-        (data.assets_used ?? data.assets_copied) +
-        " (записано " +
-        data.assets_copied +
-        ")";
-      await loadPresets();
-      setPresetToolbarStatus(summary);
-      if (data.errors.length) {
-        const first = data.errors
-          .slice(0, 3)
-          .map((item) => item.preset + ": " + item.error)
-          .join(" | ");
-        setPresetStatus("ошибки: " + first);
-        log("Импорт пресетов: " + first, "err");
-      }
-    } catch (error) {
-      setPresetToolbarStatus("ошибка: " + error.message);
-      log("Импорт пресетов: " + error.message, "err");
-    } finally {
-      presetBusy = false;
-      $("preset-file").value = "";
-    }
-  }
+  const PRESET_FOLDER_KINDS = new Set(["lua", "bin", "lists"]);
 
-  const PRESET_FOLDER_KINDS = new Set(["presets", "lua", "bin", "lists"]);
+  function pluralCount(count, one, few, many) {
+    const mod10 = count % 10;
+    const mod100 = count % 100;
+    if (mod10 === 1 && mod100 !== 11) return one;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      return few;
+    }
+    return many;
+  }
 
   async function importPresetFolder(fileList) {
     if (presetBusy) return;
@@ -2756,37 +2714,55 @@
       const index = parts.findIndex((part) =>
         PRESET_FOLDER_KINDS.has(part.toLowerCase())
       );
-      if (index === -1) continue;
-      selected.push({ file, path: parts.slice(index).join("/") });
-      totalBytes += file.size;
+      if (index !== -1) {
+        selected.push({
+          file,
+          path: parts.slice(index).join("/"),
+          asset: true,
+        });
+        totalBytes += file.size;
+        continue;
+      }
+      if (rel.toLowerCase().endsWith(".txt")) {
+        selected.push({ file, path: rel, asset: false });
+        totalBytes += file.size;
+      }
     }
 
-    if (!selected.length) {
-      setPresetToolbarStatus(
-        "В папке нет presets/lua/bin/lists. Выберите корень Zapret GUI."
-      );
+    const presets = selected.filter((item) => !item.asset);
+    const assets = selected.filter((item) => item.asset);
+    if (!presets.length) {
+      setPresetToolbarStatus("В папке нет пресетов (*.txt).");
       $("preset-folder").value = "";
       return;
     }
 
-    const presetCount = selected.filter(
-      (item) =>
-        item.path.toLowerCase().startsWith("presets/") &&
-        item.path.toLowerCase().endsWith(".txt")
-    ).length;
     const summary =
-      selected.length +
-      " файлов (" +
+      presets.length +
+      " " +
+      pluralCount(presets.length, "пресет", "пресета", "пресетов") +
+      (assets.length
+        ? ", " +
+          assets.length +
+          " " +
+          pluralCount(assets.length, "ассет", "ассета", "ассетов")
+        : "") +
+      " (" +
       (totalBytes / 1048576).toFixed(1) +
-      " МБ), пресетов: " +
-      presetCount;
-    if (!confirm("Импортировать " + summary + "?")) {
+      " МБ)";
+    if (
+      !confirm(
+        "Импортировать " +
+          summary +
+          "? Каждый пресет будет проверен через nfqws2 dry-run."
+      )
+    ) {
       $("preset-folder").value = "";
       return;
     }
 
     presetBusy = true;
-    setPresetToolbarStatus("загрузка " + summary + "…");
+    setPresetToolbarStatus("импорт " + summary + "…");
     try {
       const form = new FormData();
       form.append(
@@ -2827,12 +2803,14 @@
           .slice(0, 3)
           .map((item) => item.preset + ": " + item.error)
           .join(" | ");
-        setPresetStatus("ошибки: " + first);
-        log("Импорт папки: " + first, "err");
+        setPresetStatus(
+          "ошибок: " + data.errors.length + " — подробности в журнале"
+        );
+        log("Импорт пресетов: " + first, "err");
       }
     } catch (error) {
       setPresetToolbarStatus("ошибка: " + error.message);
-      log("Импорт папки: " + error.message, "err");
+      log("Импорт пресетов: " + error.message, "err");
     } finally {
       presetBusy = false;
       $("preset-folder").value = "";
@@ -2848,13 +2826,6 @@
   });
   $("preset-folder").addEventListener("change", (event) => {
     importPresetFolder(event.target.files);
-  });
-  $("btn-preset-import").addEventListener("click", () => {
-    $("preset-file").click();
-  });
-  $("preset-file").addEventListener("change", (event) => {
-    const file = event.target.files && event.target.files[0];
-    if (file) importPresetZip(file);
   });
   $("preset-search").addEventListener("input", (event) => {
     presetFilter = event.target.value;

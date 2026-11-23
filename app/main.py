@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -53,7 +54,6 @@ from app.presets import (
     delete_preset,
     get_active as get_active_preset,
     import_tree,
-    import_zip,
     list_presets,
     read_preset,
     save_preset,
@@ -772,20 +772,42 @@ def preset_copy(payload: PresetCopyPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/api/presets/import")
-async def preset_import(
-    file: UploadFile = File(...), overwrite: bool = Form(False)
-) -> dict:
+def _validate_import_preset(name: str, content: str) -> None:
+    """Проверяет импортированный пресет запуском nfqws2 --dry-run."""
+    def short(message: str) -> str:
+        message = str(message)
+        return message[:400] + "…" if len(message) > 400 else message
+
     try:
-        data = await file.read()
-    except OSError as exc:
-        raise HTTPException(
-            status_code=400, detail=f"Не удалось прочитать ZIP: {exc}"
-        ) from exc
-    try:
-        return import_zip(data, overwrite)
+        converted = convert_preset(content.encode("utf-8"), name)
     except PresetError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise PresetError(f"конвертация: {short(exc)}") from exc
+
+    candidate = StrategySet(
+        global_lines=converted["global_lines"],
+        strategies=[
+            Strategy(item["name"], item["lines"])
+            for item in converted["strategies"]
+        ],
+    )
+    try:
+        strategy_text = serialize_strategy_set(
+            StrategySet(global_lines=[], strategies=candidate.strategies)
+        )
+    except StrategyError as exc:
+        raise PresetError(f"стратегии: {short(exc)}") from exc
+
+    try:
+        result = dry_run.validate(
+            candidate.global_lines, strategy_text.splitlines()
+        )
+    except DryRunError as exc:
+        raise PresetError(f"nfqws2 dry-run: {short(exc)}") from exc
+    if not result.get("ok"):
+        raise PresetError(
+            "nfqws2 dry-run: "
+            + short(result.get("output") or "ошибка")
+        )
 
 
 @app.post("/api/presets/import-folder")
@@ -819,7 +841,9 @@ async def preset_import_folder(
             ) from exc
 
     try:
-        return import_tree(tree, overwrite)
+        return await run_in_threadpool(
+            import_tree, tree, overwrite, validator=_validate_import_preset
+        )
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

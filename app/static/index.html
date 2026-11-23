@@ -37,21 +37,20 @@
     padding: 22px clamp(18px, 4vw, 48px) 16px;
   }
   header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
     gap: 16px;
-    flex-wrap: wrap;
     padding: 0 2px;
   }
   .brand { display: flex; align-items: center; gap: 14px; }
   .logo {
     width: 46px; height: 46px; border-radius: 12px;
     display: grid; place-items: center;
-    font-weight: 800; letter-spacing: .5px;
-    color: #041018;
-    background: linear-gradient(135deg, #7ee787, #58a6ff);
-    box-shadow: 0 8px 24px rgba(88,166,255,.25);
+    font-weight: 800; letter-spacing: .3px; font-size: 14px;
+    color: #1a0d02;
+    background: linear-gradient(135deg, #ffc078, #f0883e);
+    box-shadow: 0 8px 24px rgba(240,136,62,.3);
   }
   h1 { margin: 0; font-size: 20px; letter-spacing: .2px; }
   .subtitle {
@@ -70,7 +69,6 @@
     align-items: flex-end;
     gap: 8px;
     min-width: 0;
-    flex: 1 1 420px;
     max-width: 620px;
   }
   .header-tools-row {
@@ -134,31 +132,38 @@
   .panel { display: none; padding-top: 4px; }
   .panel.active { display: block; }
 
-  .meta {
+  .header-metrics {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    grid-template-columns: 1.8fr 1fr 1fr 1fr;
     gap: 10px;
-    margin: 20px 0;
+    min-width: 0;
   }
-  .meta > div {
+  .metric {
     background: var(--panel-2);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 10px 12px;
+    padding: 8px 10px;
     min-width: 0;
   }
-  .meta span {
-    display: block; font-size: 11px; text-transform: uppercase;
-    letter-spacing: .8px; color: var(--muted); margin-bottom: 4px;
+  .metric > span {
+    display: block; font-size: 10px; text-transform: uppercase;
+    letter-spacing: .8px; color: var(--muted); margin-bottom: 3px;
   }
-  .meta b {
-    font-size: 13px; font-weight: 600; display: block;
+  .metric > b {
+    font-size: 12.5px; font-weight: 600; display: block;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .actions {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px;
+  .status-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 6px;
+  }
+  .status-actions .btn {
+    padding: 6px 7px;
+    font-size: 10.5px;
+    border-radius: 7px;
+    letter-spacing: 0;
   }
   .btn {
     appearance: none; cursor: pointer;
@@ -577,14 +582,29 @@
     color: var(--muted);
     font-size: 11.5px;
   }
+  @media (max-width: 1500px) {
+    header { grid-template-columns: 1fr auto; }
+    .header-metrics { grid-column: 1 / -1; grid-row: 2; }
+    .header-tools { grid-column: 2; grid-row: 1; }
+  }
+  @media (max-width: 900px) {
+    .header-metrics { grid-template-columns: 1fr 1fr; }
+  }
   @media (max-width: 760px) {
-    header { align-items: flex-start; }
-    .header-tools { align-items: flex-start; flex: 1 1 100%; max-width: 100%; }
+    header { grid-template-columns: 1fr; align-items: flex-start; }
+    .header-metrics { grid-column: 1; grid-row: 2; }
+    .header-tools {
+      grid-column: 1;
+      grid-row: 3;
+      align-items: flex-start;
+      max-width: 100%;
+    }
     .header-tools-row { justify-content: flex-start; }
     .update-info { text-align: left; }
   }
   @media (max-width: 560px) {
     .app { padding: 16px 12px 12px; }
+    .header-metrics { grid-template-columns: 1fr; }
     .service-log { height: 260px; }
     .editor { height: 320px; }
   }
@@ -594,7 +614,7 @@
 <main class="app">
   <header>
     <div class="brand">
-      <div class="logo">Z2</div>
+      <div class="logo">Z2W</div>
       <div>
         <h1>zapret2 web-control</h1>
         <p class="subtitle">
@@ -604,6 +624,22 @@
         </p>
       </div>
     </div>
+
+    <section class="header-metrics">
+      <div class="metric status-metric">
+        <span>Статус</span>
+        <b id="sub-state">—</b>
+        <div class="status-actions">
+          <button class="btn start" id="btn-start">▶ Запустить</button>
+          <button class="btn stop" id="btn-stop">■ Остановить</button>
+          <button class="btn restart" id="btn-restart">⟳ Перезапустить</button>
+        </div>
+      </div>
+      <div class="metric"><span>Автозапуск</span><b id="unit-file">—</b></div>
+      <div class="metric"><span>Активен</span><b id="active-since">—</b></div>
+      <div class="metric"><span>Режим</span><b id="mode">—</b></div>
+    </section>
+
     <div class="header-tools">
       <div class="header-tools-row">
         <div class="badge" id="state-badge">
@@ -625,19 +661,6 @@
   </nav>
 
   <section class="panel active" id="panel-control">
-    <section class="meta">
-      <div><span>Статус</span><b id="sub-state">—</b></div>
-      <div><span>Автозапуск</span><b id="unit-file">—</b></div>
-      <div><span>Активен с</span><b id="active-since">—</b></div>
-      <div><span>Режим</span><b id="mode">—</b></div>
-    </section>
-
-    <section class="actions">
-      <button class="btn start" id="btn-start">▶ Запустить</button>
-      <button class="btn stop" id="btn-stop">■ Остановить</button>
-      <button class="btn restart" id="btn-restart">⟳ Перезапустить</button>
-    </section>
-
     <section class="log">
       <div class="log-head">
         <span>Журнал действий</span>

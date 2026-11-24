@@ -876,7 +876,7 @@ def _download_remote_zip(url: str, timeout: float = 45.0) -> bytes:
         request = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "zapret2-web/0.8.2",
+                "User-Agent": "zapret2-web/0.9.0",
                 "Accept": "application/zip, application/octet-stream",
             },
         )

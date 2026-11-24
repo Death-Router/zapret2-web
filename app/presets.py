@@ -10,6 +10,8 @@ import os
 import re
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -704,27 +706,36 @@ def _import_one(
             "Не хватает файлов: " + ", ".join(sorted(set(missing))[:20])
         )
 
-    if validator is not None:
-        validator(name, rewritten)
+    unchanged = False
+    if path.exists() and not written:
+        try:
+            unchanged = path.read_text(encoding="utf-8") == rewritten
+        except OSError:
+            unchanged = False
 
-    _atomic_write_text(path, rewritten)
-    _write_meta(
-        name,
-        {
-            "name": name,
-            "source": source,
-            "imported_at": _now(),
-            "assets_used": sorted(used),
-            "assets_written": sorted(written),
-            "missing": [],
-            "strategies": _count_strategies(rewritten),
-        },
-    )
+    if not unchanged:
+        if validator is not None:
+            validator(name, rewritten)
+
+        _atomic_write_text(path, rewritten)
+        _write_meta(
+            name,
+            {
+                "name": name,
+                "source": source,
+                "imported_at": _now(),
+                "assets_used": sorted(used),
+                "assets_written": sorted(written),
+                "missing": [],
+                "strategies": _count_strategies(rewritten),
+            },
+        )
     return {
         "name": name,
         "assets_used": sorted(used),
         "assets_written": sorted(written),
         "strategies": _count_strategies(rewritten),
+        "unchanged": unchanged,
     }
 
 
@@ -788,3 +799,151 @@ def import_zip(
     return import_tree(
         _read_zip_files(data), overwrite, validator=validator
     )
+
+
+REMOTE_SOURCES: dict[str, dict[str, str]] = {
+    "zapretgui": {
+        "id": "zapretgui",
+        "name": "Zapret2 GUI (140 пресетов winws2)",
+        "repo": "zapret-discordyoutube/zapretgui",
+        "url": "https://codeload.github.com/zapret-discordyoutube/zapretgui/zip/refs/heads/main",
+        "html_url": "https://github.com/zapret-discordyoutube/zapretgui/tree/main/src/presets/builtin/winws2",
+        "description": "Основной каталог встроенных пресетов Zapret2 GUI (140 шт.)",
+        "presets_prefix": "src/presets/builtin/winws2/",
+    },
+    "magisk-zapret2": {
+        "id": "magisk-zapret2",
+        "name": "Magisk Zapret2 (98 пресетов + lua/bin/lists)",
+        "repo": "zapret-discordyoutube/magisk-zapret2",
+        "url": "https://codeload.github.com/zapret-discordyoutube/magisk-zapret2/zip/refs/heads/main",
+        "html_url": "https://github.com/zapret-discordyoutube/magisk-zapret2/tree/main/zapret2",
+        "description": "Наборы nfqws2, Lua-модули, бинарные фейки и списки хостов",
+        "subdir": "zapret2/",
+    },
+    "zui": {
+        "id": "zui",
+        "name": "Zapret Universal Interface (82 пресета + lua/bin/lists)",
+        "repo": "AmantesNihilo/zapret-universal-interface",
+        "url": "https://codeload.github.com/AmantesNihilo/zapret-universal-interface/zip/refs/heads/main",
+        "html_url": "https://github.com/AmantesNihilo/zapret-universal-interface/tree/main/resources/zapret2",
+        "description": "Коллекция пресетов ZUI и альтернативных Lua-скриптов",
+        "subdir": "resources/zapret2/",
+    },
+    "zapret2-youtube-discord": {
+        "id": "zapret2-youtube-discord",
+        "name": "Zapret2 YouTube & Discord (70 пресетов + lua/bin/lists)",
+        "repo": "zapret-discordyoutube/zapret2-youtube-discord",
+        "url": "https://codeload.github.com/zapret-discordyoutube/zapret2-youtube-discord/zip/refs/heads/main",
+        "html_url": "https://github.com/zapret-discordyoutube/zapret2-youtube-discord",
+        "description": "Базовый набор пресетов, списков и фейков для YouTube и Discord",
+        "subdir": "",
+    },
+}
+
+
+def list_remote_sources() -> list[dict[str, str]]:
+    return [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "repo": item["repo"],
+            "html_url": item["html_url"],
+            "description": item["description"],
+        }
+        for item in REMOTE_SOURCES.values()
+    ]
+
+
+def _download_remote_zip(url: str, timeout: float = 45.0) -> bytes:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "zapret2-web/0.8.2",
+            "Accept": "application/zip, application/octet-stream",
+        },
+    )
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            while chunk := response.read(256 * 1024):
+                total += len(chunk)
+                if total > MAX_ZIP_BYTES:
+                    raise PresetError("Архив с GitHub слишком большой (>100 МБ)")
+                chunks.append(chunk)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise PresetError(f"Не удалось скачать архив с GitHub: {exc}") from exc
+    return b"".join(chunks)
+
+
+def _extract_source_files(data: bytes, source: dict[str, str]) -> dict[str, bytes]:
+    if len(data) > MAX_ZIP_BYTES:
+        raise PresetError("ZIP слишком большой (максимум 100 МБ)")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise PresetError("Скачанный архив не является корректным ZIP") from exc
+
+    presets_prefix = source.get("presets_prefix", "")
+    subdir = source.get("subdir", "")
+    allowed_roots = ("presets/", *(f"{k}/" for k in KINDS))
+
+    files: dict[str, bytes] = {}
+    total = 0
+    count = 0
+    with archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                continue
+            parts = _zip_parts(info.filename)
+            if len(parts) < 2:
+                continue
+            # Снимаем корневую папку архива GitHub (<repo>-<branch>/).
+            rel = "/".join(parts[1:])
+
+            if presets_prefix:
+                if not rel.startswith(presets_prefix):
+                    continue
+                inner = rel[len(presets_prefix) :]
+                if not inner or not inner.lower().endswith(".txt"):
+                    continue
+                mapped = f"presets/{inner}"
+            else:
+                if subdir and not rel.startswith(subdir):
+                    continue
+                inner = rel[len(subdir) :] if subdir else rel
+                if not inner.startswith(allowed_roots):
+                    continue
+                mapped = inner
+
+            count += 1
+            if count > MAX_ZIP_FILES:
+                raise PresetError("Слишком много файлов в архиве источника")
+            total += info.file_size
+            if total > MAX_ZIP_BYTES:
+                raise PresetError("Распакованный архив источника слишком большой")
+            files[mapped] = archive.read(info)
+
+    return files
+
+
+def sync_remote_presets(
+    source_id: str,
+    overwrite: bool = False,
+    validator: Callable[[str, str], None] | None = None,
+) -> dict:
+    source = REMOTE_SOURCES.get((source_id or "").strip())
+    if source is None:
+        raise PresetError(f"Неизвестный источник пресетов: {source_id!r}")
+    raw_zip = _download_remote_zip(source["url"])
+    files = _extract_source_files(raw_zip, source)
+    result = import_tree(files, overwrite=overwrite, validator=validator)
+    return {
+        "source": source["id"],
+        "repo": source["repo"],
+        "html_url": source["html_url"],
+        **result,
+    }

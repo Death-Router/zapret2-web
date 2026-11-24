@@ -62,8 +62,10 @@ from app.presets import (
     delete_preset,
     import_zip,
     list_presets,
+    list_remote_sources,
     read_preset,
     save_preset,
+    sync_remote_presets,
 )
 from app.presets import (
     clear_active as clear_active_preset,
@@ -162,6 +164,11 @@ class PresetContentPayload(BaseModel):
 class PresetApplyPayload(BaseModel):
     name: str
     restart: bool = False
+
+
+class PresetSyncPayload(BaseModel):
+    source: str
+    overwrite: bool = False
 
 
 class ListContentPayload(BaseModel):
@@ -797,7 +804,26 @@ def presets_list() -> dict:
         "presets": list_presets(),
         "active": get_active_preset(),
         "data_root": str(DATA_ROOT),
+        "sources": list_remote_sources(),
     }
+
+
+@app.get("/api/presets/sources")
+def presets_sources() -> dict:
+    return {"sources": list_remote_sources()}
+
+
+@app.post("/api/presets/sync")
+async def preset_sync(payload: PresetSyncPayload) -> dict:
+    try:
+        return await run_in_threadpool(
+            sync_remote_presets,
+            payload.source,
+            payload.overwrite,
+            validator=_validate_import_preset,
+        )
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/presets/{name}")

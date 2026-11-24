@@ -108,6 +108,20 @@ def test_update_status_is_exposed(client):
     assert "running" in response.json()
 
 
+def test_preset_remote_sources_and_sync_endpoints(client, monkeypatch):
+    sources_resp = client.get("/api/presets/sources", headers=auth_header())
+    assert sources_resp.status_code == 200
+    ids = {item["id"] for item in sources_resp.json()["sources"]}
+    assert {"zapretgui", "magisk-zapret2", "zui", "zapret2-youtube-discord"} <= ids
+
+    bad = client.post(
+        "/api/presets/sync",
+        json={"source": "no-such-source", "overwrite": False},
+        headers=auth_header(),
+    )
+    assert bad.status_code == 400
+
+
 def test_password_change_validates_and_updates_auth(client):
     original = main.AUTH
     try:

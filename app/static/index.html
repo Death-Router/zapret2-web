@@ -170,6 +170,15 @@
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
       <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
+      <label class="field">GitHub
+        <select id="preset-source">
+          <option value="zapretgui">Zapret2 GUI (140 пресетов)</option>
+          <option value="magisk-zapret2">Magisk Zapret2 (98 + lua/bin/lists)</option>
+          <option value="zui">ZUI (82 + lua/bin/lists)</option>
+          <option value="zapret2-youtube-discord">Zapret2 YT/Discord (70 + lua/bin/lists)</option>
+        </select>
+      </label>
+      <button class="btn small" id="btn-preset-sync" title="Скачать и импортировать пресеты из выбранного GitHub-репозитория">⟳ С GitHub</button>
       <button class="btn small" id="btn-preset-import" title="ZIP должен содержать папки presets/, lua/, bin/, lists/">⬆ Импорт ZIP</button>
       <input type="file" id="preset-file" accept=".zip,application/zip" hidden />
       <span class="hint" id="preset-toolbar-status">ZIP: presets/, lua/, bin/, lists/</span>

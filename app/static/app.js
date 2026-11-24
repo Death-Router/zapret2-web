@@ -1762,6 +1762,17 @@
     try {
       const data = await api("/api/presets");
       presetData = data;
+      if (Array.isArray(data.sources) && data.sources.length && $("preset-source")) {
+        const select = $("preset-source");
+        const prev = select.value;
+        select.innerHTML = "";
+        for (const src of data.sources) {
+          makeOption(select, src.id, src.name);
+        }
+        if (prev && data.sources.some((s) => s.id === prev)) {
+          select.value = prev;
+        }
+      }
       presetView = "list";
       presetPreview = null;
       presetEditName = null;
@@ -2004,10 +2015,94 @@
     }
   }
 
+  function applyPresetImportResult(data, label) {
+    const updatedCount = data.imported.filter((item) => !item.unchanged).length;
+    const unchangedCount = data.imported.length - updatedCount;
+    const importedLabel = unchangedCount
+      ? `${updatedCount} (без изменений: ${unchangedCount})`
+      : String(data.imported.length);
+    const summary =
+      "импортировано " +
+      importedLabel +
+      ", пропущено " +
+      data.skipped.length +
+      ", ошибок " +
+      data.errors.length +
+      ", ассетов: " +
+      (data.assets_used ?? data.assets_copied) +
+      " (записано " +
+      data.assets_copied +
+      ")";
+    setPresetToolbarStatus(summary);
+    showToast(label + ": " + summary, data.errors.length ? "pending" : "ok");
+    if (data.errors.length) {
+      const first = data.errors
+        .slice(0, 3)
+        .map((item) => item.preset + ": " + item.error)
+        .join(" | ");
+      setPresetStatus(
+        "ошибок: " + data.errors.length + " — подробности в журнале"
+      );
+      log(label + ": " + first, "err");
+    } else {
+      log(label + ": " + summary, "ok");
+    }
+  }
+
+  async function syncPresetSource() {
+    if (presetBusy) return;
+    const select = $("preset-source");
+    const sourceId = select ? select.value : "zapretgui";
+    const sources = presetData.sources || [];
+    const meta = sources.find((s) => s.id === sourceId) || {
+      id: sourceId,
+      name: select ? select.options[select.selectedIndex]?.text : sourceId,
+      repo: sourceId,
+      description: "",
+    };
+    const overwrite = $("preset-overwrite").checked;
+    const modeNote = overwrite
+      ? "Существующие пресеты с изменённым содержимым будут обновлены."
+      : "Существующие пресеты будут пропущены (добавятся только новые).";
+    if (
+      !(await confirmDialog(
+        `Скачать и импортировать пресеты из GitHub-репозитория ${meta.repo}?\n\n` +
+          (meta.description ? meta.description + "\n\n" : "") +
+          modeNote,
+        { title: "Синхронизация с GitHub", okLabel: "Скачать" }
+      ))
+    ) {
+      return;
+    }
+
+    presetBusy = true;
+    $("btn-preset-sync").disabled = true;
+    setPresetToolbarStatus("скачивание и проверка " + meta.repo + "…");
+    setPresetStatus("синхронизация…");
+    try {
+      const data = await api("/api/presets/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: sourceId, overwrite }),
+      });
+      await loadPresets();
+      applyPresetImportResult(data, "GitHub (" + meta.repo + ")");
+    } catch (error) {
+      setPresetToolbarStatus("ошибка: " + error.message);
+      setPresetStatus("ошибка: " + error.message);
+      showToast("Ошибка синхронизации: " + error.message, "err");
+      log("Синхронизация пресетов: " + error.message, "err");
+    } finally {
+      presetBusy = false;
+      $("btn-preset-sync").disabled = false;
+    }
+  }
+
   $("btn-open-presets").addEventListener("click", openPresetModal);
   $("btn-preset-close").addEventListener("click", closePresetModal);
   $("btn-preset-close-foot").addEventListener("click", closePresetModal);
   $("btn-preset-reload").addEventListener("click", loadPresets);
+  $("btn-preset-sync").addEventListener("click", syncPresetSource);
   $("btn-preset-import").addEventListener("click", async () => {
     if (
       !(await confirmDialog(

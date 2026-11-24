@@ -91,3 +91,60 @@ def test_list_presets_caches_parse_and_tracks_asset_existence():
     third = {item["name"]: item for item in presets.list_presets()}[name]
     assert third["assets_ok"] is True
     assert third["strategies"] == 2
+
+
+def test_overwrite_skips_validator_when_preset_is_unchanged():
+    calls: list[str] = []
+    files = {"presets/unchanged-test.txt": b"--name=s1\n"}
+
+    first = import_tree(files, overwrite=True, validator=lambda n, _c: calls.append(n))
+    assert len(first["imported"]) == 1
+    assert first["imported"][0]["unchanged"] is False
+    assert calls == ["unchanged-test"]
+
+    second = import_tree(files, overwrite=True, validator=lambda n, _c: calls.append(n))
+    assert len(second["imported"]) == 1
+    assert second["imported"][0]["unchanged"] is True
+    # Валидатор не должен вызываться повторно для неизменившегося пресета
+    assert calls == ["unchanged-test"]
+
+
+def test_sync_remote_presets_extracts_both_subdir_and_prefix_layouts(monkeypatch):
+    import io
+    import zipfile
+
+    def make_repo_zip(entries: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for path, payload in entries.items():
+                zf.writestr(path, payload)
+        return buf.getvalue()
+
+    # 1) subdir layout (magisk-zapret2: repo-main/zapret2/{presets,lua,bin,lists})
+    magisk_zip = make_repo_zip(
+        {
+            "magisk-zapret2-main/zapret2/presets/RemoteSub.txt": b"--lua-init=@lua/r_sub.lua --name=s1\n",
+            "magisk-zapret2-main/zapret2/lua/r_sub.lua": b"-- lua\n",
+            "magisk-zapret2-main/system/bin/ignored.bin": b"ignored",
+        }
+    )
+    monkeypatch.setattr(presets, "_download_remote_zip", lambda url, timeout=45.0: magisk_zip)
+    res1 = presets.sync_remote_presets("magisk-zapret2", overwrite=True)
+    assert res1["source"] == "magisk-zapret2"
+    assert [p["name"] for p in res1["imported"]] == ["RemoteSub"]
+    assert not (presets.DATA_ROOT / "bin" / "ignored.bin").exists()
+
+    # 2) presets_prefix layout (zapretgui: repo-main/src/presets/builtin/winws2/*.txt)
+    gui_zip = make_repo_zip(
+        {
+            "zapretgui-main/src/presets/builtin/winws2/RemoteGui.txt": b"--name=g1\n",
+            "zapretgui-main/src/presets/builtin/winws1/IgnoredV1.txt": b"--name=v1\n",
+        }
+    )
+    monkeypatch.setattr(presets, "_download_remote_zip", lambda url, timeout=45.0: gui_zip)
+    res2 = presets.sync_remote_presets("zapretgui", overwrite=True)
+    assert res2["source"] == "zapretgui"
+    assert [p["name"] for p in res2["imported"]] == ["RemoteGui"]
+
+    with pytest.raises(PresetError, match="Неизвестный источник"):
+        presets.sync_remote_presets("unknown-source")

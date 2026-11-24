@@ -86,3 +86,11 @@ def test_password_change_ui_present():
     assert 'maxlength="12"' in html
     assert "function openPasswordModal(" in script
     assert "async function submitPasswordChange(" in script
+
+
+def test_github_preset_sync_ui_present():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP_JS.read_text(encoding="utf-8")
+    assert 'id="preset-source"' in html
+    assert 'id="btn-preset-sync"' in html
+    assert "async function syncPresetSource(" in script

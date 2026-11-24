@@ -101,7 +101,7 @@ detect_bind_ip() {
 }
 
 gen_password() {
-    LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24
+    LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 12
 }
 
 ask() {
@@ -206,8 +206,10 @@ ask ZAPRET_UPDATE_TIMEOUT "Таймаут обновления, секунды" 
     || die "CONTAINER_NAME: недопустимое имя"
 [[ "$WEB_USER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] \
     || die "WEB_USER: недопустимое имя"
-[[ "$WEB_PASSWORD" =~ ^[A-Za-z0-9._-]{12,}$ ]] \
-    || die "WEB_PASSWORD: минимум 12 символов A-Z a-z 0-9 . _ -"
+[[ "$WEB_PASSWORD" != *"'"* && "$WEB_PASSWORD" != *$'\n'* && "$WEB_PASSWORD" != *$'\r'* ]] \
+    || die "WEB_PASSWORD: без одинарных кавычек и переводов строки"
+(( ${#WEB_PASSWORD} >= 5 && ${#WEB_PASSWORD} <= 12 )) \
+    || die "WEB_PASSWORD: от 5 до 12 символов"
 [[ "$ZAPRET_SERVICE" =~ ^[A-Za-z0-9@_.:-]+$ ]] \
     || die "ZAPRET_SERVICE: недопустимое имя сервиса"
 validate_ipv4 "$WEB_BIND" || die "WEB_BIND: нужен IPv4-адрес"

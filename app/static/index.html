@@ -18,6 +18,8 @@
           <span id="web-version">zapret2-web —</span>
           <span class="sep">·</span>
           <span>zapret2 <b id="zapret-version">—</b></span>
+          <span class="sep">·</span>
+          <button class="link" id="btn-header-password" type="button">пароль</button>
         </p>
       </div>
     </div>
@@ -93,6 +95,7 @@
       <button class="btn" id="btn-open-presets">▤ Пресеты <span id="preset-count-badge"></span></button>
       <button class="btn" id="btn-open-lists">▦ Списки <span id="list-count-badge"></span></button>
       <button class="btn" id="btn-open-backups">⟲ Бэкапы <span id="backup-count-badge"></span></button>
+      <button class="btn" id="btn-open-password" type="button">🔑 Пароль</button>
       <span class="hint">Все параметры по группам, с подсказками и описаниями из config.default</span>
     </div>
 
@@ -255,6 +258,33 @@
       <button class="btn apply" id="dialog-ok">ОК</button>
     </div>
   </div>
+</div>
+
+<div class="overlay hidden" id="password-overlay" role="dialog" aria-modal="true" aria-labelledby="password-title">
+  <form class="dialog-card password-form" id="password-form" autocomplete="off" novalidate>
+    <h2 class="dialog-title" id="password-title">Смена пароля</h2>
+    <div class="dialog-message">От 5 до 12 любых символов. Логин: <b id="password-user">admin</b></div>
+    <label class="pw-field">
+      <span>Текущий пароль</span>
+      <input type="password" id="pw-current" autocomplete="current-password" />
+    </label>
+    <label class="pw-field">
+      <span>Новый пароль (5–12 символов)</span>
+      <input type="password" id="pw-new" minlength="5" maxlength="12" autocomplete="new-password" />
+    </label>
+    <label class="pw-field">
+      <span>Повторите новый пароль</span>
+      <input type="password" id="pw-confirm" minlength="5" maxlength="12" autocomplete="new-password" />
+    </label>
+    <label class="check pw-show">
+      <input type="checkbox" id="pw-show" /> показать пароли
+    </label>
+    <div class="pw-error hidden" id="pw-error"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="pw-cancel">Отмена</button>
+      <button type="submit" class="btn apply" id="pw-submit">Сохранить</button>
+    </div>
+  </form>
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>

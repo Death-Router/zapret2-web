@@ -75,3 +75,14 @@ def test_tabs_are_disambiguated():
     html = INDEX.read_text(encoding="utf-8")
     assert "Действия" in html
     assert "Журнал службы" in html
+
+
+def test_password_change_ui_present():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP_JS.read_text(encoding="utf-8")
+    assert 'id="password-overlay"' in html
+    assert 'id="btn-open-password"' in html
+    assert 'minlength="5"' in html
+    assert 'maxlength="12"' in html
+    assert "function openPasswordModal(" in script
+    assert "async function submitPasswordChange(" in script

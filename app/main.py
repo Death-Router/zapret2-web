@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,7 +15,14 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.auth import AuthConfigError, is_authorized, load_auth_settings
+from app.auth import (
+    AuthConfigError,
+    AuthSettings,
+    PasswordValidationError,
+    is_authorized,
+    load_auth_settings,
+    save_persisted_password,
+)
 from app.backups import (
     BackupError,
     create_config_backup,
@@ -194,6 +202,11 @@ class BackupDataRestorePayload(BaseModel):
     confirm: str = ""
 
 
+class PasswordChangePayload(BaseModel):
+    current_password: str
+    new_password: str
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info(
@@ -286,12 +299,42 @@ def version_info() -> dict:
     payload: dict = {
         "updater_available": True,
         "web_version": app.version,
+        "user": AUTH.user,
+        "auth_enabled": AUTH.enabled,
     }
     try:
         payload.update(control.version())
     except ControlError as exc:
         payload.update({"version": None, "raw": None, "error": str(exc)})
     return payload
+
+
+@app.post("/api/auth/password")
+def auth_change_password(payload: PasswordChangePayload) -> dict:
+    global AUTH
+    if not AUTH.enabled:
+        raise HTTPException(status_code=400, detail="Авторизация отключена")
+    if not secrets.compare_digest(
+        payload.current_password.encode("utf-8"),
+        AUTH.password.encode("utf-8"),
+    ):
+        raise HTTPException(status_code=400, detail="Неверный текущий пароль")
+    try:
+        save_persisted_password(
+            DATA_ROOT,
+            AUTH.user,
+            payload.new_password,
+            host_env_path=Path("/host/opt/zapret2-web/.env"),
+        )
+    except PasswordValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Не удалось сохранить пароль: {exc}"
+        ) from exc
+    AUTH = AuthSettings(user=AUTH.user, password=payload.new_password)
+    logger.info("Пароль пользователя %s изменён через веб-интерфейс", AUTH.user)
+    return {"ok": True, "user": AUTH.user}
 
 
 @app.get("/api/update/check")

@@ -1,17 +1,28 @@
-"""HTTP Basic Auth: загрузка пароля и проверка заголовка Authorization."""
+"""HTTP Basic Auth: загрузка, проверка и смена пароля."""
 
 from __future__ import annotations
 
 import base64
 import binascii
+import json
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+
+from app.fsutil import atomic_write_bytes
+
+MIN_PASSWORD_LEN = 5
+MAX_PASSWORD_LEN = 12
 
 
 class AuthConfigError(RuntimeError):
     """Авторизация настроена неверно; приложение не должно стартовать."""
+
+
+class PasswordValidationError(ValueError):
+    """Новый пароль не прошёл валидацию."""
 
 
 @dataclass(frozen=True)
@@ -24,13 +35,94 @@ class AuthSettings:
         return bool(self.password)
 
 
+def auth_state_path(data_root: Path) -> Path:
+    return data_root / "managed" / "auth.json"
+
+
+def read_persisted_password(data_root: Path) -> str | None:
+    path = auth_state_path(data_root)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AuthConfigError(f"Не удалось прочитать {path}: {exc}") from exc
+    password = data.get("password") if isinstance(data, dict) else None
+    if isinstance(password, str) and password:
+        return password
+    return None
+
+
+def validate_new_password(password: str) -> str:
+    if (
+        not isinstance(password, str)
+        or "\x00" in password
+        or "\r" in password
+        or "\n" in password
+    ):
+        raise PasswordValidationError(
+            "Пароль содержит недопустимые управляющие символы"
+        )
+    if not (MIN_PASSWORD_LEN <= len(password) <= MAX_PASSWORD_LEN):
+        raise PasswordValidationError(
+            f"Пароль должен быть от {MIN_PASSWORD_LEN} до {MAX_PASSWORD_LEN} символов"
+        )
+    return password
+
+
+def save_persisted_password(
+    data_root: Path,
+    user: str,
+    password: str,
+    host_env_path: Path | None = None,
+) -> None:
+    validate_new_password(password)
+    path = auth_state_path(data_root)
+    payload = {
+        "user": user,
+        "password": password,
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    atomic_write_bytes(path, raw, mode=0o600)
+    if host_env_path is not None:
+        _sync_host_env(host_env_path, password)
+
+
+def _sync_host_env(env_path: Path, password: str) -> None:
+    """Обновить WEB_PASSWORD в /host/opt/zapret2-web/.env, если он доступен и пароль без кавычек."""
+    if "'" in password or not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+        updated: list[str] = []
+        found = False
+        for line in lines:
+            if line.startswith("WEB_PASSWORD="):
+                updated.append(f"WEB_PASSWORD='{password}'")
+                found = True
+            else:
+                updated.append(line)
+        if found:
+            atomic_write_bytes(
+                env_path, ("\n".join(updated) + "\n").encode("utf-8"), mode=0o600
+            )
+    except OSError:
+        pass
+
+
 def load_auth_settings(env: Mapping[str, str]) -> AuthSettings:
     user = (env.get("WEB_USER") or "admin").strip() or "admin"
+    if (env.get("WEB_AUTH_DISABLED") or "").strip() == "1":
+        return AuthSettings(user=user, password="")
+    data_root_raw = (env.get("ZAPRET_DATA_ROOT") or "").strip()
+    if data_root_raw:
+        persisted = read_persisted_password(Path(data_root_raw))
+        if persisted:
+            return AuthSettings(user=user, password=persisted)
     password = _read_password(env)
     if password:
         return AuthSettings(user=user, password=password)
-    if (env.get("WEB_AUTH_DISABLED") or "").strip() == "1":
-        return AuthSettings(user=user, password="")
     raise AuthConfigError(
         "Пароль не задан: укажите WEB_PASSWORD или WEB_PASSWORD_FILE. "
         "Отключить авторизацию можно только явно: WEB_AUTH_DISABLED=1."

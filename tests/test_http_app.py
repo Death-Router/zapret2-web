@@ -106,3 +106,51 @@ def test_update_status_is_exposed(client):
     response = client.get("/api/update/status", headers=auth_header())
     assert response.status_code == 200
     assert "running" in response.json()
+
+
+def test_password_change_validates_and_updates_auth(client):
+    original = main.AUTH
+    try:
+        # Неверный текущий пароль -> 400
+        bad_curr = client.post(
+            "/api/auth/password",
+            json={"current_password": "wrong", "new_password": "valid-pass"},
+            headers=auth_header(),
+        )
+        assert bad_curr.status_code == 400
+
+        # Слишком короткий (<5) и слишком длинный (>12) -> 400
+        for invalid in ("1234", "1234567890123"):
+            resp = client.post(
+                "/api/auth/password",
+                json={
+                    "current_password": "test-password-123",
+                    "new_password": invalid,
+                },
+                headers=auth_header(),
+            )
+            assert resp.status_code == 400
+
+        # Валидный пароль (5..12 любых символов, включая спецсимволы и кириллицу)
+        new_pw = "П@р0ль!#9"
+        ok = client.post(
+            "/api/auth/password",
+            json={
+                "current_password": "test-password-123",
+                "new_password": new_pw,
+            },
+            headers=auth_header(),
+        )
+        assert ok.status_code == 200
+        assert ok.json() == {"ok": True, "user": "admin"}
+
+        # Старый пароль больше не подходит, новый — работает
+        assert client.get("/api/status", headers=auth_header()).status_code == 401
+        assert (
+            client.get(
+                "/api/status", headers=auth_header(password=new_pw)
+            ).status_code
+            == 200
+        )
+    finally:
+        main.AUTH = original

@@ -238,8 +238,30 @@
     applyButtons(state);
   }
 
+  let authOverride = null;
+  try {
+    authOverride = sessionStorage.getItem("z2w_auth");
+  } catch (error) {
+    authOverride = null;
+  }
+
+  function encodeBasicAuth(user, password) {
+    const bytes = new TextEncoder().encode(user + ":" + password);
+    let binary = "";
+    for (const b of bytes) binary += String.fromCharCode(b);
+    return "Basic " + btoa(binary);
+  }
+
   async function api(path, options = {}) {
-    const response = await fetch(path, { cache: "no-store", ...options });
+    const headers = { ...(options.headers || {}) };
+    if (authOverride && !headers.Authorization) {
+      headers.Authorization = authOverride;
+    }
+    const response = await fetch(path, {
+      cache: "no-store",
+      ...options,
+      headers,
+    });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const detail = data.detail;
@@ -1435,14 +1457,10 @@
     try {
       const form = new FormData();
       form.append("file", file);
-      const response = await fetch("/api/presets/convert", {
+      const data = await api("/api/presets/convert", {
         method: "POST",
         body: form,
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || "HTTP " + response.status);
-      }
       strategyImportPreview = data;
       strategyView = "import";
       renderStrategy();
@@ -1949,14 +1967,10 @@
         "overwrite",
         $("preset-overwrite").checked ? "true" : "false"
       );
-      const response = await fetch("/api/presets/import", {
+      const data = await api("/api/presets/import", {
         method: "POST",
         body: form,
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || "HTTP " + response.status);
-      }
       const summary =
         "импортировано " +
         data.imported.length +
@@ -2965,6 +2979,9 @@
       $("footer-version").textContent = data.web_version
         ? "v" + data.web_version
         : "";
+      if (data.user && $("password-user")) {
+        $("password-user").textContent = data.user;
+      }
     } catch (error) {
       $("zapret-version").textContent = "недоступно";
       $("web-version").textContent = "zapret2-web —";
@@ -3089,6 +3106,120 @@
 
   $("btn-update").addEventListener("click", () => runUpdate(false));
   $("btn-reinstall").addEventListener("click", () => runUpdate(true));
+
+  // --- смена пароля ----------------------------------------------------
+
+  let passwordPrevFocus = null;
+
+  function setPasswordError(message) {
+    const box = $("pw-error");
+    if (!box) return;
+    box.textContent = message || "";
+    box.classList.toggle("hidden", !message);
+  }
+
+  function setPasswordVisibility(visible) {
+    const type = visible ? "text" : "password";
+    for (const id of ["pw-current", "pw-new", "pw-confirm"]) {
+      const input = $(id);
+      if (input) input.type = type;
+    }
+  }
+
+  function openPasswordModal() {
+    passwordPrevFocus = document.activeElement;
+    $("pw-current").value = "";
+    $("pw-new").value = "";
+    $("pw-confirm").value = "";
+    $("pw-show").checked = false;
+    setPasswordVisibility(false);
+    setPasswordError("");
+    $("password-overlay").classList.remove("hidden");
+    $("pw-current").focus();
+  }
+
+  function closePasswordModal() {
+    $("password-overlay").classList.add("hidden");
+    setPasswordVisibility(false);
+    if (passwordPrevFocus && document.contains(passwordPrevFocus)) {
+      passwordPrevFocus.focus();
+    }
+    passwordPrevFocus = null;
+  }
+
+  async function submitPasswordChange(event) {
+    event.preventDefault();
+    const currentPassword = $("pw-current").value;
+    const newPassword = $("pw-new").value;
+    const confirmPassword = $("pw-confirm").value;
+
+    if (!currentPassword) {
+      setPasswordError("Введите текущий пароль");
+      $("pw-current").focus();
+      return;
+    }
+    if (newPassword.length < 5 || newPassword.length > 12) {
+      setPasswordError("Новый пароль должен быть от 5 до 12 символов");
+      $("pw-new").focus();
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("Новый пароль и повтор не совпадают");
+      $("pw-confirm").focus();
+      return;
+    }
+
+    $("pw-submit").disabled = true;
+    setPasswordError("");
+    try {
+      const data = await api("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      const user = data.user || versionData.user || "admin";
+      authOverride = encodeBasicAuth(user, newPassword);
+      try {
+        sessionStorage.setItem("z2w_auth", authOverride);
+      } catch (error) {
+        // sessionStorage может быть недоступен в приватном режиме.
+      }
+      fetch("/", {
+        cache: "no-store",
+        headers: { Authorization: authOverride },
+      }).catch(() => {});
+      closePasswordModal();
+      log("Пароль пользователя " + user + " изменён.", "ok");
+      showToast("Пароль успешно изменён", "ok");
+    } catch (error) {
+      setPasswordError(error.message);
+    } finally {
+      $("pw-submit").disabled = false;
+    }
+  }
+
+  $("btn-open-password").addEventListener("click", openPasswordModal);
+  $("btn-header-password").addEventListener("click", openPasswordModal);
+  $("pw-cancel").addEventListener("click", closePasswordModal);
+  $("pw-show").addEventListener("change", (event) => {
+    setPasswordVisibility(event.target.checked);
+  });
+  $("password-form").addEventListener("submit", submitPasswordChange);
+  $("password-overlay").addEventListener("click", (event) => {
+    if (event.target === $("password-overlay")) closePasswordModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !$("password-overlay").classList.contains("hidden")
+    ) {
+      event.stopImmediatePropagation();
+      closePasswordModal();
+    }
+  });
 
   // --- запуск ----------------------------------------------------------
 

@@ -6,7 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from app.auth import AuthConfigError, AuthSettings, is_authorized, load_auth_settings
+from app.auth import (
+    AuthConfigError,
+    AuthSettings,
+    PasswordValidationError,
+    is_authorized,
+    load_auth_settings,
+    save_persisted_password,
+    validate_new_password,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,3 +102,41 @@ def test_valid_credentials_are_accepted():
 )
 def test_invalid_credentials_are_rejected(header):
     assert not is_authorized(header, SETTINGS)
+
+
+@pytest.mark.parametrize(
+    "valid",
+    [
+        "12345",
+        "123456789012",
+        "aB!@#$%^&*()",
+        "пароль1",
+        "a 'b' \"c\"",
+    ],
+)
+def test_validate_new_password_accepts_5_to_12_any_chars(valid):
+    assert validate_new_password(valid) == valid
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "",
+        "1234",
+        "1234567890123",
+        "abc\ndef",
+        "abc\rdef",
+        "abc\x00def",
+    ],
+)
+def test_validate_new_password_rejects_out_of_range_or_control_chars(invalid):
+    with pytest.raises(PasswordValidationError):
+        validate_new_password(invalid)
+
+
+def test_persisted_password_takes_precedence_over_env(tmp_path):
+    save_persisted_password(tmp_path, "admin", "new!pass#9")
+    settings = load_auth_settings(
+        {"ZAPRET_DATA_ROOT": str(tmp_path), "WEB_PASSWORD": "old-env-password"}
+    )
+    assert settings.password == "new!pass#9"

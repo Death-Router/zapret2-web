@@ -148,3 +148,62 @@ def test_sync_remote_presets_extracts_both_subdir_and_prefix_layouts(monkeypatch
 
     with pytest.raises(PresetError, match="Неизвестный источник"):
         presets.sync_remote_presets("unknown-source")
+
+
+def test_nameless_profiles_keep_new_delimiter_and_separate_globals():
+    raw = (
+        b"--lua-init=@lua/zapret-lib.lua\n"
+        b"--lua-init=@lua/zapret-antidpi.lua\n"
+        b"--wf-tcp-out=80,443\n"
+        b"--wf-udp-out=443\n"
+        b"--filter-tcp=80,443\n"
+        b"--ipset-exclude=lists/ipset-ru.txt\n"
+        b"--lua-desync=multisplit:pos=1\n"
+        b"--new\n"
+        b"--filter-udp=443\n"
+        b"--ipset-exclude=lists/ipset-ru.txt\n"
+        b"--lua-desync=fake:repeats=4\n"
+    )
+    converted = presets.convert_preset(raw, "Default.txt")
+    assert any("zapret-antidpi.lua" in g for g in converted["global_lines"])
+    assert len(converted["strategies"]) == 2
+    assert any("--filter-tcp=" in line for line in converted["strategies"][0]["lines"])
+    assert any("--filter-udp=" in line for line in converted["strategies"][1]["lines"])
+
+
+def test_legacy_files_prefix_maps_to_lists_and_bin():
+    text = (
+        "--blob=quic_google:@..\\files\\quic_initial_www_google_com.bin\n"
+        "--hostlist=..\\files\\list-youtube.txt\n"
+    )
+    refs = {(r["kind"], r["rel"]) for r in presets.asset_refs(text)}
+    assert refs == {
+        ("bin", "quic_initial_www_google_com.bin"),
+        ("lists", "list-youtube.txt"),
+    }
+
+
+def test_download_remote_zip_retries_on_transient_dns_error(monkeypatch):
+    import io
+    import urllib.error
+
+    attempts = []
+
+    class DummyResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    def flaky_urlopen(request, timeout=45.0):
+        attempts.append(request.full_url)
+        if len(attempts) < 3:
+            raise urllib.error.URLError("[Errno -5] No address associated with hostname")
+        return DummyResp(b"PK-zip-bytes")
+
+    monkeypatch.setattr(presets.urllib.request, "urlopen", flaky_urlopen)
+    monkeypatch.setattr(presets.time, "sleep", lambda _s: None)
+    data = presets._download_remote_zip("https://example.test/archive.zip")
+    assert data == b"PK-zip-bytes"
+    assert len(attempts) == 3

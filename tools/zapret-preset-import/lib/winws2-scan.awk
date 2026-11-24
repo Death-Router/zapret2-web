@@ -66,6 +66,11 @@ BEGIN {
     tmpl = 0; skip = 0; lic = 0; named = 0; blockstarted = 0
     split("preset builtinversion iconcolor description", w, " ")
     for (i in w) wanted[w[i]] = 1
+    split("filter-l3 filter-tcp filter-udp filter-icmp filter-ipp filter-l7 filter-mark" \
+          " ipset ipset-ip ipset-exclude ipset-exclude-ip" \
+          " hostlist hostlist-domains hostlist-exclude hostlist-exclude-domains hostlist-auto" \
+          " payload out-range in-range lua-desync", p, " ")
+    for (i in p) if (p[i] != "") profopt[p[i]] = 1
 }
 
 # A UTF-8 BOM before the first option is not preset text.
@@ -193,6 +198,10 @@ function dispatch(tok, src,   opt, val, i)
         return
     }
 
+    if (cur == 0 && (opt in profopt))
+    {
+        cur = 1; np++
+    }
     emit((cur > 0 ? "P" cur : "H"), opt, val)
 }
 

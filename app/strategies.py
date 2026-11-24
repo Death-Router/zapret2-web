@@ -55,18 +55,33 @@ def _split_blocks(lines: list[str]) -> list[list[str]]:
     return [block for block in blocks if block]
 
 
+_PROFILE_START_PREFIXES = (
+    "--name=",
+    "--new",
+    "--filter-",
+    "--hostlist",
+    "--ipset",
+    "--payload",
+    "--out-range",
+    "--in-range",
+    "--lua-desync",
+    "--template",
+    "--skip",
+)
+
+
 def parse_strategy_options(text: str) -> StrategySet:
     lines = text.splitlines()
-    first_name = next(
+    first_profile = next(
         (
             index
             for index, line in enumerate(lines)
-            if line.strip().startswith("--name=")
+            if line.strip().startswith(_PROFILE_START_PREFIXES)
         ),
         None,
     )
 
-    if first_name is None:
+    if first_profile is None:
         blocks = _split_blocks(lines)
         strategies = [
             Strategy(
@@ -77,8 +92,8 @@ def parse_strategy_options(text: str) -> StrategySet:
         ]
         return StrategySet(global_lines=[], strategies=strategies)
 
-    global_lines = _trim_blank([line.rstrip() for line in lines[:first_name]])
-    blocks = _split_blocks([line.rstrip() for line in lines[first_name:]])
+    global_lines = _trim_blank([line.rstrip() for line in lines[:first_profile]])
+    blocks = _split_blocks([line.rstrip() for line in lines[first_profile:]])
     strategies = [
         Strategy(
             name=_name_from_lines(block) or f"Стратегия {index + 1}",

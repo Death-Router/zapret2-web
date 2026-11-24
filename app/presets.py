@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -177,6 +178,13 @@ def _split_ref(raw: str, default_kind: str) -> tuple[str, str] | None:
             if kind == "windivert.filter":
                 return "windivert", rel
             return kind, rel
+
+    if "files" in lowered and default_kind in KINDS:
+        index = len(lowered) - 1 - lowered[::-1].index("files")
+        rel = "/".join(parts[index + 1 :])
+        if not rel:
+            return None
+        return default_kind, rel
 
     if default_kind == "windivert":
         return "windivert", value
@@ -855,25 +863,30 @@ def list_remote_sources() -> list[dict[str, str]]:
 
 
 def _download_remote_zip(url: str, timeout: float = 45.0) -> bytes:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "zapret2-web/0.8.2",
-            "Accept": "application/zip, application/octet-stream",
-        },
-    )
-    chunks: list[bytes] = []
-    total = 0
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            while chunk := response.read(256 * 1024):
-                total += len(chunk)
-                if total > MAX_ZIP_BYTES:
-                    raise PresetError("Архив с GitHub слишком большой (>100 МБ)")
-                chunks.append(chunk)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise PresetError(f"Не удалось скачать архив с GitHub: {exc}") from exc
-    return b"".join(chunks)
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "zapret2-web/0.8.2",
+                "Accept": "application/zip, application/octet-stream",
+            },
+        )
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                while chunk := response.read(256 * 1024):
+                    total += len(chunk)
+                    if total > MAX_ZIP_BYTES:
+                        raise PresetError("Архив с GitHub слишком большой (>100 МБ)")
+                    chunks.append(chunk)
+            return b"".join(chunks)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.6 * (attempt + 1))
+    raise PresetError(f"Не удалось скачать архив с GitHub: {last_exc}") from last_exc
 
 
 def _extract_source_files(data: bytes, source: dict[str, str]) -> dict[str, bytes]:

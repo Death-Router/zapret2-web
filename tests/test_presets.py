@@ -67,3 +67,27 @@ def test_preset_names_cannot_escape_directory(bad):
 def test_backup_names_cannot_escape_directory():
     with pytest.raises(BackupError):
         read_config_backup("../../etc/passwd")
+
+
+def test_list_presets_caches_parse_and_tracks_asset_existence():
+    name = "cache-track"
+    asset = presets.DATA_ROOT / "lists" / "cache-track-list.txt"
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_text("example.com\n", encoding="utf-8")
+    presets.save_preset(name, "--hostlist=lists/cache-track-list.txt --name=s1\n")
+
+    first = {item["name"]: item for item in presets.list_presets()}[name]
+    assert first["assets_ok"] is True
+    assert first["strategies"] == 1
+
+    # Удаление ассета сразу отражается в missing без изменения самого пресета.
+    asset.unlink()
+    second = {item["name"]: item for item in presets.list_presets()}[name]
+    assert second["assets_ok"] is False
+    assert second["missing"] == ["lists/cache-track-list.txt"]
+
+    # Изменение пресета сбрасывает кэш по (mtime_ns, size).
+    presets.save_preset(name, "--name=s1\n--new\n--name=s2\n")
+    third = {item["name"]: item for item in presets.list_presets()}[name]
+    assert third["assets_ok"] is True
+    assert third["strategies"] == 2

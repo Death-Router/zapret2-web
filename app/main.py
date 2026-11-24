@@ -203,6 +203,7 @@ async def lifespan(_: FastAPI):
     logger.info("Обновление zapret2: %s", updater.install_dir)
     if not AUTH.enabled:
         logger.warning("WEB_AUTH_DISABLED=1 — авторизация отключена")
+    await run_in_threadpool(list_presets)
     yield
 
 

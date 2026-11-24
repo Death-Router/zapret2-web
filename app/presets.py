@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -154,6 +155,7 @@ def _replace_ref(text: str, raw: str, replacement: str) -> str:
     return pattern.sub(lambda _match: replacement, text)
 
 
+@functools.lru_cache(maxsize=4096)
 def _split_ref(raw: str, default_kind: str) -> tuple[str, str] | None:
     value = raw.strip().strip('"').replace("\\", "/")
     if not value or value.startswith("$") or "://" in value:
@@ -214,14 +216,16 @@ def asset_refs(text: str) -> list[dict]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        for pattern, default_kind in _REF_PATTERNS:
-            for match in pattern.finditer(stripped):
-                value = match.group(1) or match.group(2)
-                add(value.strip(), default_kind)
-        for match in _LIST_OPT_RE.finditer(stripped):
-            option = match.group(1)
-            value = match.group(2) or match.group(3)
-            add(value.strip(), "lists", option == "--hostlist-auto")
+        if "@" in stripped:
+            for pattern, default_kind in _REF_PATTERNS:
+                for match in pattern.finditer(stripped):
+                    value = match.group(1) or match.group(2)
+                    add(value.strip(), default_kind)
+        if "list" in stripped or "ipset" in stripped:
+            for match in _LIST_OPT_RE.finditer(stripped):
+                option = match.group(1)
+                value = match.group(2) or match.group(3)
+                add(value.strip(), "lists", option == "--hostlist-auto")
     return refs
 
 
@@ -358,23 +362,83 @@ def convert_preset(data: bytes, filename: str) -> dict:
         }
 
 
+_PRESET_LIST_CACHE: dict[
+    str,
+    tuple[
+        tuple[int, int, int],
+        tuple[tuple[tuple[str, str, str], ...], int, str | None],
+    ],
+] = {}
+
+
 def list_presets() -> list[dict]:
     active = get_active()
     items: list[dict] = []
     if not PRESETS_DIR.exists():
         return items
-    for path in sorted(PRESETS_DIR.glob("*.txt"), key=lambda p: p.name.lower()):
-        name = path.stem
+
+    exists_cache: dict[tuple[str, str, str], bool] = {}
+    root_str = str(DATA_ROOT)
+    txt_entries: list[os.DirEntry[str]] = []
+    json_mtimes: dict[str, int] = {}
+
+    try:
+        with os.scandir(PRESETS_DIR) as iterator:
+            for entry in iterator:
+                ename = entry.name
+                low = ename.lower()
+                if low.endswith(".txt"):
+                    txt_entries.append(entry)
+                elif low.endswith(".json"):
+                    try:
+                        json_mtimes[ename[:-5]] = entry.stat().st_mtime_ns
+                    except OSError:
+                        pass
+    except OSError:
+        return items
+
+    txt_entries.sort(key=lambda e: e.name.lower())
+    for entry in txt_entries:
+        name = entry.name[:-4]
         try:
-            text = path.read_text(encoding="utf-8")
-            stat = path.stat()
-            missing = check_assets(text)
-            meta = _read_meta(name)
+            stat = entry.stat()
+            key = (stat.st_mtime_ns, stat.st_size, json_mtimes.get(name, 0))
+            cached = _PRESET_LIST_CACHE.get(entry.path)
+            if cached and cached[0] == key:
+                req_assets, strategies, imported_at = cached[1]
+            else:
+                text = Path(entry.path).read_text(encoding="utf-8")
+                refs = asset_refs(text)
+                req_assets = tuple(
+                    (ref["kind"], ref["rel"], ref["raw"])
+                    for ref in refs
+                    if ref["kind"] != "windivert" and not ref.get("optional")
+                )
+                strategies = _count_strategies(text)
+                imported_at = _read_meta(name).get("imported_at")
+                _PRESET_LIST_CACHE[entry.path] = (
+                    key,
+                    (req_assets, strategies, imported_at),
+                )
+
+            missing: list[str] = []
+            for kind, rel, raw in req_assets:
+                akey = (kind, rel, raw)
+                ok = exists_cache.get(akey)
+                if ok is None:
+                    ok = os.path.exists(os.path.join(root_str, kind, rel))
+                    if not ok:
+                        raw_path = Path(raw)
+                        ok = raw_path.is_absolute() and raw_path.exists()
+                    exists_cache[akey] = ok
+                if not ok:
+                    missing.append(f"{kind}/{rel}")
+
             items.append(
                 {
                     "name": name,
-                    "file": path.name,
-                    "strategies": _count_strategies(text),
+                    "file": entry.name,
+                    "strategies": strategies,
                     "assets_ok": not missing,
                     "missing": missing,
                     "mtime": datetime.fromtimestamp(
@@ -382,7 +446,7 @@ def list_presets() -> list[dict]:
                     ).isoformat(timespec="seconds"),
                     "size": stat.st_size,
                     "active": name == active,
-                    "imported_at": meta.get("imported_at"),
+                    "imported_at": imported_at,
                 }
             )
         except (OSError, UnicodeDecodeError):

@@ -674,6 +674,14 @@ def _import_one(
         target = DATA_ROOT / ref["kind"] / ref["rel"]
 
         if source_data is None:
+            if (
+                not target.exists()
+                and ref["kind"] == "lists"
+                and target.name.lower().startswith("list-")
+            ):
+                alt_target = target.with_name(target.name[5:])
+                if alt_target.exists():
+                    target = alt_target
             if not target.exists():
                 if ref.get("optional"):
                     target.parent.mkdir(parents=True, exist_ok=True)

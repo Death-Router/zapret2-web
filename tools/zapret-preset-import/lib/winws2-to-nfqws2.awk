@@ -372,7 +372,7 @@ function addports(spec, udp,   n, i, parts, tok) {
 	# the option list (see begin_container). A name containing blanks is fine here
 	# because nfqws2 ignores the extra words it produces.
 	if (o == "name") { names[cur] = v; push(optline(o, v)); next }
-	if (o == "note" || o == "description" || o == "template" || o == "skip") next
+	if (o == "note" || o == "description" || o == "template" || o == "skip" || o == "chdir") next
 	if (o == "hostlist-auto-debug" && v !~ /^\//) {
 		autodebug_n++
 		autodebug_list = autodebug_list "\n#   --hostlist-auto-debug=" v

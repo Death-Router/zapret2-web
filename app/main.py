@@ -227,7 +227,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="zapret2 web control", version="0.8.2", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.9.0", lifespan=lifespan)
 app.mount(
     "/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static"
 )

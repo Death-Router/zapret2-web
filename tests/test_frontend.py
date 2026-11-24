@@ -6,22 +6,33 @@ import tree_sitter_javascript
 from tree_sitter import Language, Parser
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEX = ROOT / "app" / "static" / "index.html"
-SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>(.*?)</script>", re.S)
+STATIC = ROOT / "app" / "static"
+INDEX = STATIC / "index.html"
+APP_JS = STATIC / "app.js"
+STYLE_CSS = STATIC / "style.css"
 INNER_HTML_RE = re.compile(r"innerHTML\s*\+?=\s*([^;]+);")
 PARSER = Parser(Language(tree_sitter_javascript.language()))
 
 
-def inline_scripts() -> list[str]:
-    return SCRIPT_RE.findall(INDEX.read_text(encoding="utf-8"))
+def test_static_files_are_separate():
+    assert APP_JS.is_file(), "JS должен лежать в отдельном файле"
+    assert STYLE_CSS.is_file(), "CSS должен лежать в отдельном файле"
 
 
-def test_inline_script_is_valid_javascript():
-    scripts = inline_scripts()
-    assert scripts, "в index.html нет inline-скрипта"
-    for script in scripts:
-        tree = PARSER.parse(script.encode("utf-8"))
-        assert not tree.root_node.has_error, "синтаксическая ошибка в inline-скрипте"
+def test_index_references_external_assets():
+    html = INDEX.read_text(encoding="utf-8")
+    assert '<link rel="stylesheet" href="/static/style.css" />' in html
+    assert '<script src="/static/app.js"></script>' in html
+    assert "<style>" not in html
+    # внутри <script> не должно быть тела (только src)
+    for script in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S):
+        assert script.strip() == ""
+
+
+def test_app_js_is_valid_javascript():
+    script = APP_JS.read_text(encoding="utf-8")
+    tree = PARSER.parse(script.encode("utf-8"))
+    assert not tree.root_node.has_error, "синтаксическая ошибка в app.js"
 
 
 def test_parser_detects_syntax_errors():
@@ -30,9 +41,8 @@ def test_parser_detects_syntax_errors():
 
 def test_innerhtml_is_only_assigned_constants():
     """innerHTML с данными пользователя — XSS. Разрешены только литералы без подстановок."""
-    assignments = []
-    for script in inline_scripts():
-        assignments += [value.strip() for value in INNER_HTML_RE.findall(script)]
+    script = APP_JS.read_text(encoding="utf-8")
+    assignments = [value.strip() for value in INNER_HTML_RE.findall(script)]
     assert assignments
     for value in assignments:
         assert value in ('""', "''") or re.fullmatch(r"'[^'$+`]*'", value), value
@@ -40,4 +50,28 @@ def test_innerhtml_is_only_assigned_constants():
 
 @pytest.mark.parametrize("name", ["waitForUpdate", "runUpdate"])
 def test_update_flow_functions_exist(name):
-    assert re.search(rf"async function {name}\(", INDEX.read_text(encoding="utf-8"))
+    assert re.search(rf"async function {name}\(", APP_JS.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("fn", ["showToast", "confirmDialog", "promptDialog"])
+def test_dialog_helpers_exist(fn):
+    assert re.search(rf"function {fn}\(", APP_JS.read_text(encoding="utf-8"))
+
+
+def test_no_native_dialogs_in_frontend():
+    """confirm/prompt/alert блокируют страницу и выпадают из дизайна."""
+    script = APP_JS.read_text(encoding="utf-8")
+    for name in ("confirm", "prompt", "alert"):
+        assert not re.search(rf"(?<![A-Za-z0-9_]){name}\s*\(", script), name
+
+
+def test_dialog_and_toast_markup_present():
+    html = INDEX.read_text(encoding="utf-8")
+    assert 'id="dialog-overlay"' in html
+    assert 'id="toasts"' in html
+
+
+def test_tabs_are_disambiguated():
+    html = INDEX.read_text(encoding="utf-8")
+    assert "Действия" in html
+    assert "Журнал службы" in html

@@ -42,7 +42,21 @@ def test_security_headers_are_set_on_every_response(client):
     response = client.get("/api/health")
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
-    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+    csp = response.headers["Content-Security-Policy"]
+    assert "frame-ancestors 'none'" in csp
+    assert "'unsafe-inline'" not in csp
+
+
+def test_static_assets_are_served(client):
+    headers = auth_header()
+    css = client.get("/static/style.css", headers=headers)
+    assert css.status_code == 200
+    assert "css" in css.headers["content-type"]
+    js = client.get("/static/app.js", headers=headers)
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+    # без авторизации статика тоже закрыта
+    assert client.get("/static/app.js").status_code == 401
 
 
 def test_security_headers_are_set_on_401(client):

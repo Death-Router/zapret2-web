@@ -56,7 +56,11 @@ class Settings:
             return "nsenter"
         if shutil.which("systemctl"):
             return "systemctl"
-        return "mock"
+        raise ValueError(
+            "CONTROL_MODE=auto не может управлять systemd: нет nsenter "
+            "(нужен pid: host и systemd как PID 1) и нет systemctl. "
+            "Для разработки задайте CONTROL_MODE=mock явно."
+        )
 
 
 def _host_systemd_visible() -> bool:

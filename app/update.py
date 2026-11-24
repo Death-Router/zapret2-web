@@ -441,10 +441,15 @@ class Updater:
 
     def status(self) -> dict:
         with self._state_lock:
-            return {
+            data = {
                 **self._state,
                 "log": list(self._state.get("log") or []),
             }
+        data["interrupted"] = self._lockfile().exists() and not data["running"]
+        return data
+
+    def _lockfile(self) -> Path:
+        return self.data_root / "update" / ".updating"
 
     def update(
         self,
@@ -487,6 +492,15 @@ class Updater:
     def _acquire(self) -> None:
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Обновление уже выполняется")
+        lockfile = self._lockfile()
+        if lockfile.exists():
+            self._lock.release()
+            raise UpdateError(
+                "Предыдущее обновление не завершилось: остался маркер "
+                f"{lockfile}. Проверьте сервис и удалите маркер вручную."
+            )
+        lockfile.parent.mkdir(parents=True, exist_ok=True)
+        lockfile.write_text(str(os.getpid()), encoding="utf-8")
         with self._state_lock:
             self._state.update(
                 running=True,
@@ -500,6 +514,7 @@ class Updater:
         self._log("старт обновления")
 
     def _release(self) -> None:
+        self._lockfile().unlink(missing_ok=True)
         with self._state_lock:
             self._state["running"] = False
         self._lock.release()

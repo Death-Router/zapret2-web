@@ -225,7 +225,7 @@ cd /opt/zapret2-web && sudo docker compose up -d --no-build
 | Переменная         | По умолчанию    | Описание                                                        |
 |--------------------|-----------------|-----------------------------------------------------------------|
 | `ZAPRET_SERVICE`   | `zapret2`       | Имя systemd-юнита (`zapret2`, `zapret`, `zapret2.service`, …)    |
-| `CONTROL_MODE`     | `nsenter`       | `auto` / `nsenter` / `systemctl` / `mock`                        |
+| `CONTROL_MODE`     | `nsenter`       | `auto` / `nsenter` / `systemctl` / `mock`. `auto` без systemd падает с ошибкой — `mock` только явно |
 | `CONTROL_TIMEOUT`  | `20`            | Таймаут одной команды `systemctl`, секунды                      |
 | `WEB_BIND`         | `192.168.10.1`  | Адрес публикации порта (только LAN)                             |
 | `WEB_PORT`         | `8080`          | Порт на хосте (если 8080 занят — укажите другой, например `8090`) |
@@ -326,7 +326,8 @@ curl -u admin:пароль -X POST http://192.168.10.1:8090/api/service/restart
 Вкладки: **Журнал**, **Настройки**, **Логи**.
 
 Разделы **Параметры**, **Стратегии**, **Пресеты**, **Списки** и **Бэкапы**
-открываются встроенно под панелью кнопок, без модальных окон. Параметры,
+открываются встроенно под панелью кнопок, без модальных окон (в коде это
+встроенные `view`). Параметры,
 стратегии, пресеты, списки и бэкапы выводятся карточками в 1–3 колонки.
 
 ## Логи
@@ -575,7 +576,8 @@ uvicorn app.main:app --reload --port 8080
   shell-скрипт, который init-скрипты zapret2 выполняют от root. `sh -n` проверяет
   только синтаксис.
 - Ответы содержат `Content-Security-Policy`, `X-Frame-Options: DENY` и
-  `X-Content-Type-Options: nosniff`.
+  `X-Content-Type-Options: nosniff`. CSS и JS вынесены в отдельные файлы
+  (`/static/style.css`, `/static/app.js`), поэтому CSP без `unsafe-inline`.
 - Публикуйте порт только на LAN (`WEB_BIND`), не на `0.0.0.0`.
 - Не выставляйте порт UI в интернет; для внешнего доступа — VPN/TLS-прокси.
 - `privileged` + доступ к `/host` эквивалентны root на хосте: следите,

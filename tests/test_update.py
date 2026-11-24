@@ -269,3 +269,23 @@ def test_check_updates_same_version_is_not_an_update(monkeypatch):
         lambda url, timeout: {"tag_name": "v1.0.7", "assets": []},
     )
     assert check_updates("v1.0.7")["update_available"] is False
+
+
+def test_successful_update_removes_lock_marker(env):
+    updater = env["updater"]
+    updater.update(tarball=env["release"])
+    assert not updater._lockfile().exists()
+    assert updater.status()["interrupted"] is False
+
+
+def test_interrupted_marker_blocks_new_run_and_is_reported(env):
+    updater = env["updater"]
+    lockfile = updater._lockfile()
+    lockfile.parent.mkdir(parents=True, exist_ok=True)
+    lockfile.write_text("999", encoding="utf-8")
+
+    assert updater.status()["interrupted"] is True
+    with pytest.raises(UpdateError, match="не завершилось"):
+        updater.start()
+    # отклонённый запуск не должен удалять маркер
+    assert lockfile.exists()

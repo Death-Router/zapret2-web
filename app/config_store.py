@@ -9,6 +9,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from app.fsutil import atomic_write_bytes
+
 MAX_BYTES = 1_000_000
 KEEP_BACKUPS = 10
 
@@ -113,19 +115,9 @@ class ConfigStore:
         return target.name
 
     def _replace_locked(self, data: bytes) -> None:
-        tmp = self.path.with_name(f".{self.path.name}.tmp.{os.getpid()}")
         try:
-            with open(tmp, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, self.path)
+            atomic_write_bytes(self.path, data, mode=0o600)
         except OSError as exc:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise ConfigError(f"Не удалось записать конфиг: {exc}") from exc
 
     def _prune_locked(self) -> None:
@@ -159,8 +151,10 @@ class ConfigStore:
                 timeout=10,
                 check=False,
             )
-        except FileNotFoundError:
-            return
+        except FileNotFoundError as exc:
+            raise ConfigError(
+                "Нет sh для проверки синтаксиса конфига; запись отменена"
+            ) from exc
         except subprocess.TimeoutExpired as exc:
             raise ConfigError(
                 "Проверка синтаксиса не завершилась вовремя"

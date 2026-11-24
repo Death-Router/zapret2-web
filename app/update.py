@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -106,6 +107,17 @@ _ARCH_MAP = {
 
 class UpdateError(RuntimeError):
     """Не удалось проверить или выполнить обновление."""
+
+
+@dataclass
+class _Txn:
+    """Что уже сделано в процессе обновления; нужно для отката."""
+
+    new_tree: Path | None = None
+    old_tree: Path | None = None
+    swapped: bool = False
+    service_stopped: bool = False
+    unit_backup: list[tuple[str, Path, Path]] = field(default_factory=list)
 
 
 def _now() -> str:
@@ -442,9 +454,39 @@ class Updater:
         tarball: str | Path | None = None,
         sha256: str | None = None,
     ) -> dict:
+        self._acquire()
+        try:
+            return self._execute(tag, force=force, tarball=tarball, sha256=sha256)
+        finally:
+            self._release()
+
+    def start(self, tag: str | None = None, *, force: bool = False) -> None:
+        """Запустить обновление в фоне. Прогресс и итог — в status()."""
+        self._acquire()
+        worker = threading.Thread(
+            target=self._background,
+            args=(tag,),
+            kwargs={"force": force},
+            name="zapret2-update",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError:
+            self._release()
+            raise
+
+    def _background(self, tag: str | None, *, force: bool) -> None:
+        try:
+            self._execute(tag, force=force, tarball=None, sha256=None)
+        except UpdateError:
+            pass
+        finally:
+            self._release()
+
+    def _acquire(self) -> None:
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Обновление уже выполняется")
-        started = time.monotonic()
         with self._state_lock:
             self._state.update(
                 running=True,
@@ -456,6 +498,21 @@ class Updater:
                 log=[],
             )
         self._log("старт обновления")
+
+    def _release(self) -> None:
+        with self._state_lock:
+            self._state["running"] = False
+        self._lock.release()
+
+    def _execute(
+        self,
+        tag: str | None,
+        *,
+        force: bool,
+        tarball: str | Path | None,
+        sha256: str | None,
+    ) -> dict:
+        started = time.monotonic()
         try:
             result = self._apply(
                 tag,
@@ -487,10 +544,6 @@ class Updater:
             if isinstance(exc, UpdateError):
                 raise
             raise UpdateError(message) from exc
-        finally:
-            with self._state_lock:
-                self._state["running"] = False
-            self._lock.release()
 
     # --- этапы ------------------------------------------------------------
 
@@ -543,6 +596,7 @@ class Updater:
         self._log(f"релиз {target}, текущая версия {current or 'неизвестна'}")
         self._log(f"временный каталог: {stage}")
 
+        txn = _Txn()
         try:
             self._stage("download")
             if tarball:
@@ -642,13 +696,14 @@ class Updater:
             if not (new_tree / "config").is_file():
                 raise UpdateError("В новом дереве нет config")
             self._log(f"подготовлено дерево: {new_tree}")
+            txn.new_tree = new_tree
 
             self._stage("units")
             unit_targets = self._unit_targets(release_root)
-            unit_backup = self._backup_units(unit_targets)
+            txn.unit_backup = self._backup_units(unit_targets)
 
             self._stage("stop")
-            service_stopped = True
+            txn.service_stopped = True
             self._service_stop()
 
             self._stage("swap")
@@ -657,17 +712,18 @@ class Updater:
             )
             if old_tree.exists():
                 shutil.rmtree(old_tree)
+            txn.old_tree = old_tree
             os.replace(self.install, old_tree)
             try:
                 os.replace(new_tree, self.install)
             except Exception:
                 os.replace(old_tree, self.install)
                 raise
-            swapped = True
+            txn.swapped = True
             self._log(f"установлены файлы {target}")
 
             self._stage("units install")
-            changed_units = self._install_units(unit_targets, unit_backup)
+            changed_units = self._install_units(unit_targets, txn.unit_backup)
             if changed_units:
                 self._daemon_reload()
                 self._log("обновлены unit-файлы: " + ", ".join(changed_units))
@@ -705,7 +761,7 @@ class Updater:
             }
         except Exception as exc:
             detail = str(exc) or exc.__class__.__name__
-            detail = self._rollback(detail, locals())
+            detail = self._rollback(detail, txn)
             raise UpdateError(detail) from exc
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -920,7 +976,7 @@ class Updater:
         directory = self.backup_root / f"units-{_now()}"
         directory.mkdir(parents=True, exist_ok=True)
         backups: list[tuple[str, Path, Path]] = []
-        for source, destination in targets:
+        for _source, destination in targets:
             backup = directory / destination.name
             shutil.copy2(destination, backup)
             backups.append((destination.name, backup, destination))
@@ -1018,7 +1074,7 @@ class Updater:
         self._wait_state({"inactive", "failed"}, 15, "остановки")
 
     def _service_start(self) -> dict:
-        status = self.control.action("start")
+        self.control.action("start")
         self._wait_state({"active"}, 20, "запуска")
         return self.control.status()
 
@@ -1039,15 +1095,17 @@ class Updater:
             f"/{last.get('sub_state') if last else '—'}"
         )
 
-    def _rollback(self, detail: str, scope: dict) -> str:
-        swapped = bool(scope.get("swapped"))
-        service_stopped = bool(scope.get("service_stopped"))
-        old_tree = scope.get("old_tree")
-        new_tree = scope.get("new_tree")
+    def _rollback(self, detail: str, txn: _Txn) -> str:
+        swapped = txn.swapped
+        service_stopped = txn.service_stopped
+        old_tree = txn.old_tree
+        new_tree = txn.new_tree
         install = self.install
-        backup_units = scope.get("unit_backup") or []
+        backup_units = txn.unit_backup
 
         if not swapped and not service_stopped and not backup_units:
+            if new_tree is not None:
+                shutil.rmtree(new_tree, ignore_errors=True)
             return detail
 
         self._log("откат…")

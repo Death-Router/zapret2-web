@@ -7,7 +7,7 @@ import re
 import shutil
 import tarfile
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from app.config_store import ConfigError, ConfigStore
@@ -289,7 +289,7 @@ def replace_data_root(extracted: Path) -> None:
             else:
                 child.unlink()
         shutil.copytree(source, DATA_ROOT, dirs_exist_ok=True)
-        for root, directories, files in os.walk(DATA_ROOT):
+        for root, _directories, files in os.walk(DATA_ROOT):
             os.chmod(root, 0o755)
             for filename in files:
                 try:

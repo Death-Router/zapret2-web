@@ -1090,6 +1090,22 @@
     return data;
   }
 
+  async function waitForUpdate() {
+    const deadline = Date.now() + 15 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const state = await api("/api/update/status");
+      if (state.running) {
+        const last = (state.log || []).slice(-1)[0];
+        if (last) showUpdateInfo(last);
+        continue;
+      }
+      if (state.error) throw new Error(state.error);
+      return state.result || {};
+    }
+    throw new Error("обновление не завершилось за 15 минут; смотрите журнал");
+  }
+
   async function refresh() {
     if (busy) return;
     try {
@@ -3751,16 +3767,12 @@
       "info"
     );
     try {
-      const data = await api("/api/update", {
+      await api("/api/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tag: target,
-          force,
-          confirm: "UPDATE",
-          restart: true,
-        }),
+        body: JSON.stringify({ tag: target, force, confirm: "UPDATE" }),
       });
+      const data = await waitForUpdate();
       const bits = [
         "Готово: " + (data.from || "?") + " → " + data.to,
         "бэкап: " + (data.backup || "—"),

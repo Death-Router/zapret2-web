@@ -1,0 +1,94 @@
+import base64
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.update import UpdateError
+
+
+@pytest.fixture()
+def client():
+    with TestClient(main.app) as test_client:
+        yield test_client
+
+
+def auth_header(user: str = "admin", password: str = "test-password-123") -> dict:
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
+
+
+def test_protected_endpoint_requires_auth(client):
+    response = client.get("/api/status")
+    assert response.status_code == 401
+    assert "Basic" in response.headers["WWW-Authenticate"]
+
+
+def test_health_is_open_for_container_healthcheck(client):
+    assert client.get("/api/health").status_code == 200
+
+
+def test_protected_endpoint_accepts_valid_credentials(client):
+    response = client.get("/api/status", headers=auth_header())
+    assert response.status_code == 200
+    assert response.json()["mode"] == "mock"
+
+
+def test_wrong_password_is_rejected(client):
+    assert client.get("/api/status", headers=auth_header(password="bad")).status_code == 401
+
+
+def test_security_headers_are_set_on_every_response(client):
+    response = client.get("/api/health")
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+
+
+def test_security_headers_are_set_on_401(client):
+    assert client.get("/api/status").headers["X-Frame-Options"] == "DENY"
+
+
+def test_convert_rejects_oversized_upload_before_parsing(client):
+    big = b"a" * (2 * 1024 * 1024 + 10)
+    response = client.post(
+        "/api/presets/convert",
+        files={"file": ("big.txt", big, "text/plain")},
+        headers=auth_header(),
+    )
+    assert response.status_code == 413
+    assert "лимит 2000000 байт" in response.json()["detail"]
+
+
+def test_update_requires_explicit_confirmation(client):
+    response = client.post("/api/update", json={"confirm": "yes"}, headers=auth_header())
+    assert response.status_code == 400
+
+
+def test_update_returns_202_immediately(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(main.updater, "start", lambda tag, force=False: started.append(tag))
+    response = client.post(
+        "/api/update",
+        json={"tag": "v1.0.8", "confirm": "UPDATE"},
+        headers=auth_header(),
+    )
+    assert response.status_code == 202
+    assert response.json() == {"started": True, "tag": "v1.0.8", "force": False}
+    assert started == ["v1.0.8"]
+
+
+def test_update_conflict_returns_409(client, monkeypatch):
+    def busy(tag, force=False):
+        raise UpdateError("Обновление уже выполняется")
+
+    monkeypatch.setattr(main.updater, "start", busy)
+    response = client.post("/api/update", json={"confirm": "UPDATE"}, headers=auth_header())
+    assert response.status_code == 409
+    assert "уже выполняется" in response.json()["detail"]
+
+
+def test_update_status_is_exposed(client):
+    response = client.get("/api/update/status", headers=auth_header())
+    assert response.status_code == 200
+    assert "running" in response.json()

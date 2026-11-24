@@ -206,7 +206,7 @@ sudo bash install-router.sh --dry-run
 # на Windows (кэш Docker Desktop обычно уже содержит базовый образ)
 docker build -t zapret2-web:latest .
 docker save -o zapret2-web.tar zapret2-web:latest
-scp zapret2-web.tar oleg@192.168.10.1:/tmp/
+scp zapret2-web.tar <user>@<router-ip>:/tmp/
 ```
 
 ```bash
@@ -228,9 +228,11 @@ cd /opt/zapret2-web && sudo docker compose up -d --no-build
 | `CONTROL_MODE`     | `nsenter`       | `auto` / `nsenter` / `systemctl` / `mock`                        |
 | `CONTROL_TIMEOUT`  | `20`            | Таймаут одной команды `systemctl`, секунды                      |
 | `WEB_BIND`         | `192.168.10.1`  | Адрес публикации порта (только LAN)                             |
-| `WEB_PORT`         | `8080`          | Порт на хосте (на этом роутере 8080 занят qBittorrent → `8090`) |
+| `WEB_PORT`         | `8080`          | Порт на хосте (если 8080 занят — укажите другой, например `8090`) |
 | `WEB_USER`         | `admin`         | Логин HTTP Basic Auth                                           |
-| `WEB_PASSWORD`     | —               | Пароль. Пустой = авторизация отключена (не рекомендуется)       |
+| `WEB_PASSWORD`     | —               | Пароль (обязателен; либо `WEB_PASSWORD_FILE`). Без него не стартует |
+| `WEB_PASSWORD_FILE` | —              | Путь к файлу с паролем внутри контейнера (не виден в `docker inspect`) |
+| `WEB_AUTH_DISABLED` | —              | `1` — отключить авторизацию явно (небезопасно, только изолированная сеть) |
 | `ZAPRET_CONFIG_PATH` | `/host/opt/zapret2/config` | Активный конфиг внутри контейнера                  |
 | `ZAPRET_BIN`       | `/opt/zapret2/nfq2/nfqws2` | Бинарник для определения версии (путь на хосте)    |
 | `ZAPRET_INSTALL_DIR` | `/opt/zapret2` | Каталог установки zapret2 на хосте (для обновления)           |
@@ -289,7 +291,7 @@ systemctl list-units --type=service | grep -i zapret
 | GET   | `/api/version`           | Версия zapret2                    |
 | GET   | `/api/update/check`      | Проверить обновления на GitHub    |
 | GET   | `/api/update/status`     | Состояние последнего обновления   |
-| POST  | `/api/update`            | Обновить zapret2 (нужно `UPDATE`) |
+| POST  | `/api/update`            | Запустить обновление в фоне: `202`, `409` если уже идёт (нужно `UPDATE`). Ход — в `/api/update/status` |
 
 Пример:
 
@@ -522,6 +524,20 @@ sudo tar -xzf /var/backups/zapret2/zapret2-v1.0.7-YYYYMMDD-HHMMSS.tar.gz \
 sudo systemctl start zapret2
 ```
 
+## Тесты
+
+```bash
+pip install -r requirements-dev.txt
+ruff check app tests
+pytest -q
+```
+
+Тесты не требуют systemd и роутера: `CONTROL_MODE=mock`, все пути указывают во
+временные каталоги. Покрыты: авторизация и заголовки безопасности, отказ записи
+конфига без проверки синтаксиса, фоновое обновление с откатом, разбор tar-архивов
+релиза, проверка контрольных сумм, подстановка путей в пресетах и лимиты загрузок.
+Скрипты проверяются `bash -n`. CI: `.github/workflows/ci.yml`.
+
 ## Разработка (без Docker)
 
 На Windows/десктопе удобно запускать в mock-режиме — команды не выполняются,
@@ -548,12 +564,24 @@ uvicorn app.main:app --reload --port 8080
 Контейнер намеренно привилегированный: он управляет systemd хоста и имеет
 доступ к корню файловой системы (`/host`). Поэтому:
 
-- **Всегда задавайте `WEB_PASSWORD`.**
+- **Пароль обязателен.** Без `WEB_PASSWORD` или `WEB_PASSWORD_FILE` приложение
+  не стартует. Отключить авторизацию можно только явно: `WEB_AUTH_DISABLED=1`.
+- Пароль лучше брать из файла (`WEB_PASSWORD_FILE`, см. комментарии в
+  `docker-compose.yml`): значение из переменной окружения видно в `docker inspect`.
+- Basic Auth передаёт пароль в каждом запросе. Без TLS его можно перехватить в
+  сети. Для доступа вне доверенного сегмента поставьте перед UI TLS-прокси
+  (Caddy/nginx) и ограничьте порт firewall'ом.
+- Доступ к API равен root-доступу к роутеру: конфиг (`PUT /api/config`) — это
+  shell-скрипт, который init-скрипты zapret2 выполняют от root. `sh -n` проверяет
+  только синтаксис.
+- Ответы содержат `Content-Security-Policy`, `X-Frame-Options: DENY` и
+  `X-Content-Type-Options: nosniff`.
 - Публикуйте порт только на LAN (`WEB_BIND`), не на `0.0.0.0`.
 - Не выставляйте порт UI в интернет; для внешнего доступа — VPN/TLS-прокси.
 - `privileged` + доступ к `/host` эквивалентны root на хосте: следите,
   кто имеет доступ к API.
-- Регулярно обновляйте базовый образ (`python:3.12-slim`).
+- Базовый образ закреплён по digest, зависимости — в `requirements.txt`. Обновляйте
+  их осознанно и после этого прогоняйте тесты.
 
 ## Особенности zapret2 на этом роутере
 
@@ -562,7 +590,9 @@ uvicorn app.main:app --reload --port 8080
 - Конфиг: `/opt/zapret2/config` (root, `600`).
 - Firewall: nftables, `table inet zapret2`.
 - `systemctl restart` = stop + start, занимает ~1–2 секунды.
-- Порт 8080 на хосте занят qBittorrent (слушает `*:8080` — стоит проверить,
+- Если порт 8080 на хосте занят другим сервисом, используйте `WEB_PORT=8090`
+  (проверьте `ss -ltn`).
+- Порт 8080 на хосте занят другим сервисом (слушает `*:8080` — стоит проверить,
   не торчит ли он в интернет), поэтому UI публикуется на `8090`.
 
 ## Roadmap

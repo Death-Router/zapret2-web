@@ -246,7 +246,7 @@ validate_name() {
 }
 
 validate_config() {
-    local key value zapret_dir host_config
+    local key value zapret_dir host_config actual
 
     for key in "${!CFG[@]}"; do
         value="${CFG[$key]}"

@@ -30,9 +30,19 @@ services:
 
     # Корень хоста — понадобится для редактирования стратегий,
     # конфигов и обновления zapret2.
+    # Пароль из файла вместо переменной окружения: положите пароль в
+    # ./secrets/web_password (chmod 600), раскомментируйте строки ниже и
+    # задайте WEB_PASSWORD_FILE=/run/secrets/web_password в .env.
+    # secrets:
+    #   - web_password
+
     volumes:
       - /:/host:rslave
       # Данные zapret2: ассеты, пресеты, метаданные (переживают обновления)
       - /var/lib/zapret2:/var/lib/zapret2
       # Локальное время хоста (иначе mtime и бэкапы будут в UTC)
       - /etc/localtime:/etc/localtime:ro
+
+# secrets:
+#   web_password:
+#     file: ./secrets/web_password

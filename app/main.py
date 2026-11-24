@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import os
-import secrets
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,10 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.config_model import ConfigModel
-from app.config_schema import GROUPS, SchemaError, param_meta, validate_value
-from app.config_store import ConfigError, ConfigNotFound, ConfigStore
-from app.control import ALLOWED_ACTIONS, ControlError, ServiceControl, Settings
+from app.auth import AuthConfigError, is_authorized, load_auth_settings
 from app.backups import (
     BackupError,
     create_config_backup,
@@ -32,6 +26,10 @@ from app.backups import (
     restore_list,
     restore_preset,
 )
+from app.config_model import ConfigModel
+from app.config_schema import GROUPS, SchemaError, param_meta, validate_value
+from app.config_store import ConfigError, ConfigNotFound, ConfigStore
+from app.control import ALLOWED_ACTIONS, ControlError, ServiceControl, Settings
 from app.lists import (
     ListError,
     ListNotFound,
@@ -46,17 +44,25 @@ from app.lists import (
 )
 from app.presets import (
     DATA_ROOT,
+    MAX_PRESET_BYTES,
+    MAX_ZIP_BYTES,
     PresetError,
     PresetNotFound,
-    clear_active as clear_active_preset,
     convert_preset,
     copy_preset,
     delete_preset,
-    get_active as get_active_preset,
     import_zip,
     list_presets,
     read_preset,
     save_preset,
+)
+from app.presets import (
+    clear_active as clear_active_preset,
+)
+from app.presets import (
+    get_active as get_active_preset,
+)
+from app.presets import (
     set_active as set_active_preset,
 )
 from app.strategies import (
@@ -78,11 +84,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger("zapret2.web")
 
+_READ_CHUNK = 1024 * 1024
+
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "static" / "index.html"
 
-WEB_USER = os.getenv("WEB_USER", "admin")
-WEB_PASSWORD = os.getenv("WEB_PASSWORD", "")
+try:
+    AUTH = load_auth_settings(os.environ)
+except AuthConfigError as exc:
+    raise SystemExit(f"zapret2-web: {exc}") from None
 CONFIG_PATH = os.getenv("ZAPRET_CONFIG_PATH", "/host/opt/zapret2/config")
 
 settings = Settings.from_env()
@@ -124,7 +134,6 @@ class StrategiesValidatePayload(BaseModel):
 class UpdatePayload(BaseModel):
     tag: str | None = None
     force: bool = False
-    restart: bool = True
     confirm: str = ""
 
 
@@ -191,32 +200,19 @@ async def lifespan(_: FastAPI):
     )
     logger.info("Конфиг: %s", config_store.display_path)
     logger.info("Обновление zapret2: %s", updater.install_dir)
-    if not WEB_PASSWORD:
-        logger.warning("WEB_PASSWORD не задан — авторизация отключена")
+    if not AUTH.enabled:
+        logger.warning("WEB_AUTH_DISABLED=1 — авторизация отключена")
     yield
 
 
 app = FastAPI(title="zapret2 web control", version="0.8.2", lifespan=lifespan)
 
 
-def _authorized(header: str | None) -> bool:
-    if not header or not header.lower().startswith("basic "):
-        return False
-    try:
-        decoded = base64.b64decode(header[6:].strip()).decode("utf-8")
-        user, _, password = decoded.partition(":")
-    except (ValueError, UnicodeDecodeError):
-        return False
-    return secrets.compare_digest(user, WEB_USER) and secrets.compare_digest(
-        password, WEB_PASSWORD
-    )
-
-
 @app.middleware("http")
 async def basic_auth(request: Request, call_next):
     # /api/health открыт для HEALTHCHECK контейнера.
-    if WEB_PASSWORD and request.url.path != "/api/health":
-        if not _authorized(request.headers.get("authorization")):
+    if AUTH.enabled and request.url.path != "/api/health":
+        if not is_authorized(request.headers.get("authorization"), AUTH):
             return Response(
                 "Unauthorized",
                 status_code=401,
@@ -225,6 +221,21 @@ async def basic_auth(request: Request, call_next):
                 },
             )
     return await call_next(request)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    )
+    return response
 
 
 @app.get("/", include_in_schema=False)
@@ -295,7 +306,7 @@ def update_status() -> dict:
     return updater.status()
 
 
-@app.post("/api/update")
+@app.post("/api/update", status_code=202)
 def update_run(payload: UpdatePayload) -> dict:
     if payload.confirm != "UPDATE":
         raise HTTPException(
@@ -303,15 +314,10 @@ def update_run(payload: UpdatePayload) -> dict:
             detail="Для обновления введите UPDATE",
         )
     try:
-        result = updater.update(payload.tag, force=payload.force)
+        updater.start(payload.tag, force=payload.force)
     except UpdateError as exc:
-        message = str(exc)
-        status_code = 409 if "уже выполняется" in message else 500
-        raise HTTPException(status_code=status_code, detail=message) from exc
-    if not payload.restart:
-        # Без перезапуска нельзя проверить, что новая версия работает.
-        result["restart_note"] = "сервис перезапущен принудительно"
-    return result
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"started": True, "tag": payload.tag, "force": payload.force}
 
 
 @app.get("/api/config")
@@ -658,10 +664,25 @@ def strategies_write(payload: StrategiesPayload) -> dict:
     )
 
 
+async def read_upload(upload: UploadFile, limit: int) -> bytes:
+    """Читать загрузку частями и прервать, как только она превысит limit."""
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await upload.read(_READ_CHUNK):
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Файл слишком большой (лимит {limit} байт)",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @app.post("/api/presets/convert")
 async def preset_convert(file: UploadFile = File(...)) -> dict:
     try:
-        payload = await file.read()
+        payload = await read_upload(file, MAX_PRESET_BYTES)
     except OSError as exc:
         raise HTTPException(
             status_code=400, detail=f"Не удалось прочитать файл: {exc}"
@@ -815,7 +836,7 @@ async def preset_import(
     file: UploadFile = File(...), overwrite: bool = Form(False)
 ) -> dict:
     try:
-        data = await file.read()
+        data = await read_upload(file, MAX_ZIP_BYTES)
     except OSError as exc:
         raise HTTPException(
             status_code=400, detail=f"Не удалось прочитать ZIP: {exc}"

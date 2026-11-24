@@ -10,9 +10,11 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from app.fsutil import atomic_write_bytes
 from app.strategies import StrategyError, parse_strategy_options
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -66,20 +68,9 @@ def _sha256(data: bytes) -> str:
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     try:
-        with open(tmp, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        atomic_write_bytes(path, data)
     except OSError as exc:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise PresetError(f"Не удалось записать {path}: {exc}") from exc
 
 
@@ -148,6 +139,19 @@ def clear_active() -> None:
         STATE_FILE.unlink()
     except OSError:
         pass
+
+
+def _replace_ref(text: str, raw: str, replacement: str) -> str:
+    """Заменить ссылку на ассет только там, где она стоит целым аргументом.
+
+    Голая подстрока не подходит: `lists/a.txt` не должен менять `lists/a.txt.bak`
+    или `/var/lib/zapret2/lists/a.txt` (уже переписанный путь).
+    """
+    pattern = re.compile(
+        r"(?<![^\s\"'=@])" + re.escape(raw) + r"(?=[\s\"']|$)",
+        re.MULTILINE,
+    )
+    return pattern.sub(lambda _match: replacement, text)
 
 
 def _split_ref(raw: str, default_kind: str) -> tuple[str, str] | None:
@@ -602,7 +606,7 @@ def _import_one(
                     used.add(str(target))
                     final_text = str(target)
                     if ref["raw"] != final_text:
-                        rewritten = rewritten.replace(ref["raw"], final_text)
+                        rewritten = _replace_ref(rewritten, ref["raw"], final_text)
                     continue
                 missing.append(f"{ref['kind']}/{ref['rel']}")
                 continue
@@ -629,7 +633,7 @@ def _import_one(
         used.add(str(target))
         final_text = str(target)
         if ref["raw"] != final_text:
-            rewritten = rewritten.replace(ref["raw"], final_text)
+            rewritten = _replace_ref(rewritten, ref["raw"], final_text)
 
     if missing:
         raise PresetError(

@@ -31,7 +31,7 @@ BACKUP_ROOT = Path(
 )
 
 _TS = r"\d{8}-\d{6}"
-_PRESET_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+\.txt)$")
+_PRESET_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+)\.txt$")
 _LIST_BACKUP_RE = re.compile(rf"^(.+?\.txt)\.({_TS}(?:-\d+)?)$")
 _LIST_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+\.txt)$")
 _CONFIG_BAK_RE = re.compile(r"^config\.bak\..+")
@@ -150,12 +150,13 @@ def list_backups() -> dict:
     }
 
 
-def create_config_backup() -> dict:
+def create_config_backup(store: ConfigStore | None = None) -> dict:
     try:
-        name = ConfigStore(str(CONFIG_PATH)).backup()
+        target_store = store or ConfigStore(str(CONFIG_PATH))
+        name = target_store.backup()
     except (ConfigError, OSError) as exc:
         raise BackupError(str(exc)) from exc
-    path = CONFIG_DIR / name
+    path = target_store.path.parent / name
     return _entry(path)
 
 

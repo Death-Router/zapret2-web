@@ -31,3 +31,19 @@ def test_failed_write_keeps_old_file_and_removes_temp(tmp_path, monkeypatch):
         fsutil.atomic_write_bytes(target, b"new")
     assert target.read_bytes() == b"old"
     assert [p.name for p in tmp_path.iterdir()] == ["file.txt"]
+
+
+def test_concurrent_atomic_writes_do_not_collide(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    target = tmp_path / "shared.txt"
+    payloads = [f"payload-{i:04d}".encode() * 64 for i in range(40)]
+
+    def worker(data: bytes) -> None:
+        fsutil.atomic_write_bytes(target, data, mode=0o600)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, payloads))
+
+    assert target.read_bytes() in payloads
+    assert [p.name for p in tmp_path.iterdir()] == ["shared.txt"]

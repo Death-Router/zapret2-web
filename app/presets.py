@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -650,6 +651,32 @@ def _classify_files(
     return presets, assets
 
 
+def _read_zip_member(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    remaining: int,
+    err_msg: str,
+) -> bytes:
+    if info.file_size > remaining:
+        raise PresetError(err_msg)
+    chunks: list[bytes] = []
+    read_total = 0
+    try:
+        with archive.open(info, "r") as stream:
+            while True:
+                to_read = min(256 * 1024, remaining - read_total + 1)
+                chunk = stream.read(to_read)
+                if not chunk:
+                    break
+                read_total += len(chunk)
+                if read_total > remaining:
+                    raise PresetError(err_msg)
+                chunks.append(chunk)
+    except (zipfile.BadZipFile, zlib.error, RuntimeError) as exc:
+        raise PresetError(f"Повреждённый ZIP-архив: {exc}") from exc
+    return b"".join(chunks)
+
+
 def _read_zip_files(data: bytes) -> dict[str, bytes]:
     if len(data) > MAX_ZIP_BYTES:
         raise PresetError("ZIP слишком большой (максимум 100 МБ)")
@@ -669,15 +696,19 @@ def _read_zip_files(data: bytes) -> dict[str, bytes]:
             count += 1
             if count > MAX_ZIP_FILES:
                 raise PresetError("Слишком много файлов в ZIP")
-            total += info.file_size
-            if total > MAX_ZIP_BYTES:
-                raise PresetError("Распакованный ZIP слишком большой")
             mode = (info.external_attr >> 16) & 0o170000
             if mode == 0o120000:
                 raise PresetError("Симлинки в ZIP не поддерживаются")
 
             parts = _zip_parts(info.filename)
-            files["/".join(parts)] = archive.read(info)
+            payload = _read_zip_member(
+                archive,
+                info,
+                MAX_ZIP_BYTES - total,
+                "Распакованный ZIP слишком большой",
+            )
+            total += len(payload)
+            files["/".join(parts)] = payload
 
     return files
 
@@ -1006,10 +1037,14 @@ def _extract_source_files(data: bytes, source: dict[str, str]) -> dict[str, byte
             count += 1
             if count > MAX_ZIP_FILES:
                 raise PresetError("Слишком много файлов в архиве источника")
-            total += info.file_size
-            if total > MAX_ZIP_BYTES:
-                raise PresetError("Распакованный архив источника слишком большой")
-            files[mapped] = archive.read(info)
+            payload = _read_zip_member(
+                archive,
+                info,
+                MAX_ZIP_BYTES - total,
+                "Распакованный архив источника слишком большой",
+            )
+            total += len(payload)
+            files[mapped] = payload
 
     return files
 

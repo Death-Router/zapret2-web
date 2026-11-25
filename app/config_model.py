@@ -20,26 +20,72 @@ class ParamEntry:
     comments: list[str] = field(default_factory=list)
 
 
+def _unescape_double_quoted(text: str) -> str:
+    result: list[str] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\" and i + 1 < length and text[i + 1] in ('"', "\\", "`", "$"):
+            result.append(text[i + 1])
+            i += 2
+        else:
+            result.append(ch)
+            i += 1
+    return "".join(result)
+
+
+def _find_closing_dquote(text: str, start: int = 0) -> int:
+    i = start
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            return i
+        i += 1
+    return -1
+
+
 def _decode_scalar(raw: str) -> str:
     text = raw.strip()
-    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
-        text = text[1:-1]
-        text = text.replace('\\"', '"').replace("\\\\", "\\")
+    if len(text) >= 2 and text.startswith('"'):
+        close_idx = _find_closing_dquote(text, 1)
+        if close_idx != -1:
+            tail = text[close_idx + 1 :].strip()
+            if not tail or tail.startswith("#"):
+                return _unescape_double_quoted(text[1:close_idx])
+    if len(text) >= 2 and text.startswith("'") and text.endswith("'"):
+        return text[1:-1]
     return text
 
 
-def _decode_multiline(raw: str, lines: list[str], start: int, end: int) -> str:
+def _decode_multiline(
+    raw: str, lines: list[str], start: int, end: int, active: bool
+) -> str:
     parts: list[str] = []
     first = raw[1:]
     if first:
         parts.append(first)
-    parts.extend(lines[start + 1 : end])
-    last = lines[end].rstrip()
-    if last.endswith('"'):
-        last = last[:-1]
+    for line in lines[start + 1 : end]:
+        if not active and line.startswith("#"):
+            line = line[1:]
+        parts.append(line)
+    last = lines[end]
+    if not active and last.startswith("#"):
+        last = last[1:]
+    close_idx = _find_closing_dquote(last, 0)
+    if close_idx != -1:
+        last = last[:close_idx]
+    else:
+        last = last.rstrip()
+        if last.endswith('"'):
+            last = last[:-1]
     if last:
         parts.append(last)
-    return "\n".join(parts)
+    return _unescape_double_quoted("\n".join(parts))
 
 
 def encode_scalar(value: str) -> str:
@@ -90,18 +136,25 @@ class ConfigModel:
             multiline = False
             end = i
 
-            if active and raw.startswith('"') and raw.count('"') == 1:
+            if raw.startswith('"') and _find_closing_dquote(raw, 1) == -1:
                 j = i + 1
+                found_end = -1
                 while j < len(lines):
-                    if lines[j].rstrip().endswith('"'):
+                    candidate = lines[j]
+                    if not active:
+                        if not candidate.startswith("#"):
+                            break
+                        candidate = candidate[1:]
+                    if _find_closing_dquote(candidate, 0) != -1:
+                        found_end = j
                         break
                     j += 1
-                if j < len(lines):
+                if found_end != -1:
                     multiline = True
-                    end = j
+                    end = found_end
 
             value = (
-                _decode_multiline(raw, lines, start, end)
+                _decode_multiline(raw, lines, start, end, active)
                 if multiline
                 else _decode_scalar(raw)
             )
@@ -124,7 +177,7 @@ class ConfigModel:
             )
             self.entries.append(entry)
             current = self.by_name.get(name)
-            if current is None or (active and not current.active):
+            if current is None or active:
                 self.by_name[name] = entry
 
             i = end + 1

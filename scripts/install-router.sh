@@ -489,7 +489,8 @@ write_files() {
     fi
     mv -f "$tmp_env" "$dir/.env"
     mv -f "$tmp_compose" "$dir/docker-compose.yml"
-    if [[ -f "$SCRIPT_DIR/install-router.sh" ]]; then
+    if [[ -f "$SCRIPT_DIR/install-router.sh" \
+        && ! "$SCRIPT_DIR/install-router.sh" -ef "$dir/install-router.sh" ]]; then
         cp -f "$SCRIPT_DIR/install-router.sh" "$dir/install-router.sh"
         chmod 755 "$dir/install-router.sh"
     fi

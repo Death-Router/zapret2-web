@@ -38,18 +38,27 @@ def _name_from_lines(lines: list[str]) -> str:
     return ""
 
 
+def _is_new_delimiter(stripped: str) -> bool:
+    return (
+        stripped == "--new"
+        or stripped.startswith("--new ")
+        or stripped.startswith("--new\t")
+    )
+
+
 def _split_blocks(lines: list[str]) -> list[list[str]]:
     blocks: list[list[str]] = []
     current: list[str] = []
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("--new"):
+        if not stripped or stripped.startswith("#"):
+            continue
+        if _is_new_delimiter(stripped):
             if current:
                 blocks.append(_trim_blank(current))
                 current = []
             continue
-        if stripped:
-            current.append(line.rstrip())
+        current.append(line.rstrip())
     if current:
         blocks.append(_trim_blank(current))
     return [block for block in blocks if block]
@@ -92,7 +101,13 @@ def parse_strategy_options(text: str) -> StrategySet:
         ]
         return StrategySet(global_lines=[], strategies=strategies)
 
-    global_lines = _trim_blank([line.rstrip() for line in lines[:first_profile]])
+    global_lines = _trim_blank(
+        [
+            line.rstrip()
+            for line in lines[:first_profile]
+            if not line.strip().startswith("#")
+        ]
+    )
     blocks = _split_blocks([line.rstrip() for line in lines[first_profile:]])
     strategies = [
         Strategy(
@@ -117,7 +132,7 @@ def validate_strategy_lines(lines: list[str]) -> None:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith("--new"):
+        if _is_new_delimiter(stripped):
             raise StrategyError(
                 "Внутри стратегии не должно быть --new: блоки разделяются автоматически"
             )
@@ -140,7 +155,7 @@ def validate_global_lines(lines: list[str]) -> None:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith("--new"):
+        if _is_new_delimiter(stripped):
             raise StrategyError("В глобальных опциях не должно быть --new")
         if not stripped.startswith("--"):
             raise StrategyError(

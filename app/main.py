@@ -102,7 +102,7 @@ BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "static" / "index.html"
 
 try:
-    AUTH = load_auth_settings(os.environ)
+    AUTH = load_auth_settings(os.environ, default_data_root=DATA_ROOT)
 except AuthConfigError as exc:
     raise SystemExit(f"zapret2-web: {exc}") from None
 CONFIG_PATH = os.getenv("ZAPRET_CONFIG_PATH", "/host/opt/zapret2/config")
@@ -226,6 +226,7 @@ async def lifespan(_: FastAPI):
         logger.warning("WEB_AUTH_DISABLED=1 — авторизация отключена")
     await run_in_threadpool(list_presets)
     yield
+    await run_in_threadpool(updater.wait_for_shutdown)
 
 
 app = FastAPI(title="zapret2 web control", version="0.9.0", lifespan=lifespan)
@@ -386,8 +387,17 @@ def config_read() -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+def _ensure_not_updating() -> None:
+    if updater.status().get("running"):
+        raise HTTPException(
+            status_code=409,
+            detail="Идёт обновление zapret2; изменение конфига временно заблокировано",
+        )
+
+
 @app.put("/api/config")
 def config_write(payload: ConfigPayload) -> dict:
+    _ensure_not_updating()
     try:
         return config_store.write(payload.content)
     except ConfigNotFound as exc:
@@ -442,51 +452,53 @@ def config_schema() -> dict:
 def config_values(payload: ConfigValuesPayload) -> dict:
     if len(payload.updates) > 200:
         raise HTTPException(status_code=400, detail="Слишком много изменений")
+    _ensure_not_updating()
 
-    data = _read_config_or_raise()
-    model = ConfigModel(data["content"])
-    normalized: dict[str, dict] = {}
+    with config_store._lock:
+        data = _read_config_or_raise()
+        model = ConfigModel(data["content"])
+        normalized: dict[str, dict] = {}
 
-    for name, change in payload.updates.items():
-        entry = model.by_name.get(name)
-        if entry is None:
-            raise HTTPException(
-                status_code=400, detail=f"Неизвестный параметр: {name}"
-            )
-        meta = param_meta(name, entry)
-        enabled = bool(change.get("enabled", entry.active))
-        raw_value = change.get("value", entry.value)
-        if raw_value is None:
-            raise HTTPException(
-                status_code=400, detail=f"{name}: значение не задано"
-            )
-        value = str(raw_value)
+        for name, change in payload.updates.items():
+            entry = model.by_name.get(name)
+            if entry is None:
+                raise HTTPException(
+                    status_code=400, detail=f"Неизвестный параметр: {name}"
+                )
+            meta = param_meta(name, entry)
+            enabled = bool(change.get("enabled", entry.active))
+            raw_value = change.get("value", entry.value)
+            if raw_value is None:
+                raise HTTPException(
+                    status_code=400, detail=f"{name}: значение не задано"
+                )
+            value = str(raw_value)
+            try:
+                validate_value(name, value, meta)
+            except SchemaError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not enabled and not meta.get("can_disable", True):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Параметр {name} нельзя отключить",
+                )
+            normalized[name] = {"value": value, "enabled": enabled}
+
+        new_text = model.apply(normalized)
+        if new_text == data["content"]:
+            return {
+                "ok": True,
+                "changed": False,
+                "applied": [],
+                **data,
+            }
+
         try:
-            validate_value(name, value, meta)
-        except SchemaError as exc:
+            result = config_store.write(new_text)
+        except ConfigNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if not enabled and not meta.get("can_disable", True):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Параметр {name} нельзя отключить",
-            )
-        normalized[name] = {"value": value, "enabled": enabled}
-
-    new_text = model.apply(normalized)
-    if new_text == data["content"]:
-        return {
-            "ok": True,
-            "changed": False,
-            "applied": [],
-            **config_store.read(),
-        }
-
-    try:
-        result = config_store.write(new_text)
-    except ConfigNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ConfigError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return {
         "ok": True,
@@ -582,7 +594,7 @@ def strategies_validate(payload: StrategiesValidatePayload) -> dict:
 
 
 def _apply_strategy_set(
-    global_lines: list[str],
+    global_lines: list[str] | None,
     strategies: list[Strategy],
     ports: dict[str, str] | None,
     merge_ports_enabled: bool,
@@ -595,10 +607,16 @@ def _apply_strategy_set(
         raise HTTPException(
             status_code=400, detail="Нужна хотя бы одна стратегия"
         )
+    _ensure_not_updating()
 
-    data, model, _ = _current_strategy_set()
+    data, model, current_set = _current_strategy_set()
+    resolved_globals = (
+        current_set.global_lines
+        if global_lines is None
+        else list(global_lines)
+    )
     candidate = StrategySet(
-        global_lines=list(global_lines), strategies=list(strategies)
+        global_lines=resolved_globals, strategies=list(strategies)
     )
 
     try:
@@ -652,17 +670,25 @@ def _apply_strategy_set(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         updates[param] = {"value": value, "enabled": True}
 
-    new_config = model.apply(updates)
-    changed = new_config != data["content"]
-    if changed:
-        try:
-            result = config_store.write(new_config)
-        except ConfigNotFound as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ConfigError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    else:
-        result = data
+    with config_store._lock:
+        _ensure_not_updating()
+        latest = _read_config_or_raise()
+        if latest["content"] != data["content"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Конфиг изменился во время проверки; повторите сохранение",
+            )
+        new_config = model.apply(updates)
+        changed = new_config != data["content"]
+        if changed:
+            try:
+                result = config_store.write(new_config)
+            except ConfigNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ConfigError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            result = latest
 
     if active_preset is not None:
         set_active_preset(active_preset)
@@ -699,14 +725,8 @@ def _apply_strategy_set(
 
 @app.put("/api/strategies")
 def strategies_write(payload: StrategiesPayload) -> dict:
-    _, _, current = _current_strategy_set()
-    global_lines = (
-        current.global_lines
-        if payload.global_lines is None
-        else list(payload.global_lines)
-    )
     return _apply_strategy_set(
-        global_lines,
+        None if payload.global_lines is None else list(payload.global_lines),
         [
             Strategy(item.name, list(item.lines))
             for item in payload.strategies
@@ -744,7 +764,9 @@ async def preset_convert(file: UploadFile = File(...)) -> dict:
             status_code=400, detail=f"Не удалось прочитать файл: {exc}"
         ) from exc
     try:
-        return convert_preset(payload, file.filename or "preset.txt")
+        return await run_in_threadpool(
+            convert_preset, payload, file.filename or "preset.txt"
+        )
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1044,7 +1066,7 @@ def backups_index() -> dict:
 @app.post("/api/backups/config")
 def backups_config_create() -> dict:
     try:
-        return {"ok": True, **create_config_backup()}
+        return {"ok": True, **create_config_backup(config_store)}
     except BackupError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -1072,6 +1094,7 @@ def backups_config_archive_restore(
 def _restore_config_content(
     content: str, restart: bool, name: str
 ) -> dict:
+    _ensure_not_updating()
     validation = _validate_config_content(content)
     try:
         result = config_store.write(content)

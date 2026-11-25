@@ -111,13 +111,19 @@ def _sync_host_env(env_path: Path, password: str) -> None:
         pass
 
 
-def load_auth_settings(env: Mapping[str, str]) -> AuthSettings:
+def load_auth_settings(
+    env: Mapping[str, str],
+    default_data_root: Path | None = None,
+) -> AuthSettings:
     user = (env.get("WEB_USER") or "admin").strip() or "admin"
     if (env.get("WEB_AUTH_DISABLED") or "").strip() == "1":
         return AuthSettings(user=user, password="")
     data_root_raw = (env.get("ZAPRET_DATA_ROOT") or "").strip()
-    if data_root_raw:
-        persisted = read_persisted_password(Path(data_root_raw))
+    data_root = (
+        Path(data_root_raw) if data_root_raw else default_data_root
+    )
+    if data_root is not None:
+        persisted = read_persisted_password(data_root)
         if persisted:
             return AuthSettings(user=user, password=persisted)
     password = _read_password(env)

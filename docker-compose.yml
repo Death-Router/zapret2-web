@@ -21,6 +21,8 @@ services:
       CONTROL_TIMEOUT: ${CONTROL_TIMEOUT:-20}
       WEB_USER: ${WEB_USER:-admin}
       WEB_PASSWORD: ${WEB_PASSWORD:-}
+      WEB_PASSWORD_FILE: ${WEB_PASSWORD_FILE:-}
+      WEB_AUTH_DISABLED: ${WEB_AUTH_DISABLED:-}
       ZAPRET_CONFIG_PATH: ${ZAPRET_CONFIG_PATH:-/host/opt/zapret2/config}
       ZAPRET_BIN: ${ZAPRET_BIN:-/opt/zapret2/nfq2/nfqws2}
       ZAPRET_DATA_ROOT: ${ZAPRET_DATA_ROOT:-/var/lib/zapret2}

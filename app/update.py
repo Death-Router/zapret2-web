@@ -117,6 +117,8 @@ class _Txn:
     old_tree: Path | None = None
     swapped: bool = False
     service_stopped: bool = False
+    was_active: bool = True
+    units_modified: bool = False
     unit_backup: list[tuple[str, Path, Path]] = field(default_factory=list)
 
 
@@ -427,6 +429,7 @@ class Updater:
         )
         self._lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._worker: threading.Thread | None = None
         self._state: dict[str, Any] = {
             "running": False,
             "stage": "idle",
@@ -475,11 +478,19 @@ class Updater:
             name="zapret2-update",
             daemon=True,
         )
+        self._worker = worker
         try:
             worker.start()
         except RuntimeError:
+            self._worker = None
             self._release()
             raise
+
+    def wait_for_shutdown(self, timeout: float = 25.0) -> None:
+        """Дождаться завершения активного обновления при штатной остановке."""
+        worker = self._worker
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=timeout)
 
     def _background(self, tag: str | None, *, force: bool) -> None:
         try:
@@ -493,14 +504,24 @@ class Updater:
         if not self._lock.acquire(blocking=False):
             raise UpdateError("Обновление уже выполняется")
         lockfile = self._lockfile()
-        if lockfile.exists():
+        try:
+            lockfile.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(
+                lockfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(str(os.getpid()))
+        except FileExistsError:
             self._lock.release()
             raise UpdateError(
                 "Предыдущее обновление не завершилось: остался маркер "
                 f"{lockfile}. Проверьте сервис и удалите маркер вручную."
-            )
-        lockfile.parent.mkdir(parents=True, exist_ok=True)
-        lockfile.write_text(str(os.getpid()), encoding="utf-8")
+            ) from None
+        except OSError as exc:
+            self._lock.release()
+            raise UpdateError(
+                f"Не удалось создать маркер обновления {lockfile}: {exc}"
+            ) from exc
         with self._state_lock:
             self._state.update(
                 running=True,
@@ -718,6 +739,12 @@ class Updater:
             txn.unit_backup = self._backup_units(unit_targets)
 
             self._stage("stop")
+            try:
+                txn.was_active = (
+                    self.control.status().get("state") == "active"
+                )
+            except Exception:  # noqa: BLE001
+                txn.was_active = True
             txn.service_stopped = True
             self._service_stop()
 
@@ -740,6 +767,7 @@ class Updater:
             self._stage("units install")
             changed_units = self._install_units(unit_targets, txn.unit_backup)
             if changed_units:
+                txn.units_modified = True
                 self._daemon_reload()
                 self._log("обновлены unit-файлы: " + ", ".join(changed_units))
             else:
@@ -1123,7 +1151,7 @@ class Updater:
         old_tree = txn.old_tree
         new_tree = txn.new_tree
         install = self.install
-        backup_units = txn.unit_backup
+        backup_units = txn.unit_backup if txn.units_modified else []
 
         if not swapped and not service_stopped and not backup_units:
             if new_tree is not None:
@@ -1132,6 +1160,7 @@ class Updater:
 
         self._log("откат…")
         rollback_errors: list[str] = []
+
         try:
             if swapped:
                 failed = install.parent / (
@@ -1148,15 +1177,23 @@ class Updater:
                 self._log(f"файлы возвращены, сбойное дерево: {failed.name}")
             elif new_tree is not None:
                 shutil.rmtree(new_tree, ignore_errors=True)
-            if backup_units:
+        except Exception as exc:  # noqa: BLE001
+            rollback_errors.append(str(exc) or exc.__class__.__name__)
+
+        if backup_units:
+            try:
                 self._restore_units(backup_units)
                 self._daemon_reload()
                 self._log("unit-файлы восстановлены")
-            if swapped or service_stopped:
+            except Exception as exc:  # noqa: BLE001
+                rollback_errors.append(str(exc) or exc.__class__.__name__)
+
+        if (swapped or service_stopped) and txn.was_active:
+            try:
                 self._service_start()
                 self._log("сервис запущен после отката")
-        except Exception as exc:  # noqa: BLE001
-            rollback_errors.append(str(exc) or exc.__class__.__name__)
+            except Exception as exc:  # noqa: BLE001
+                rollback_errors.append(str(exc) or exc.__class__.__name__)
 
         if rollback_errors:
             return (

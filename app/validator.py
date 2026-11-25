@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 
 from app.control import ControlError, ServiceControl
 
@@ -24,7 +25,7 @@ class DryRunValidator:
 
     @property
     def available(self) -> bool:
-        return self.control.mode == "nsenter"
+        return self.control.mode in ("nsenter", "systemctl")
 
     def _base(self, global_lines: list[str]) -> list[str]:
         lines = ["--qnum=9999"]
@@ -38,7 +39,12 @@ class DryRunValidator:
             stripped = line.strip()
             if not stripped or stripped.startswith("--name="):
                 continue
-            tokens.extend(stripped.split())
+            try:
+                tokens.extend(shlex.split(stripped))
+            except ValueError as exc:
+                raise DryRunError(
+                    f"Некорректная строка опций ({exc}): {stripped[:200]}"
+                ) from exc
 
         try:
             proc = self.control.run_host(

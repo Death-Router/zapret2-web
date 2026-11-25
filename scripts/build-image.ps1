@@ -17,7 +17,8 @@
     .\scripts\build-image.ps1 -Router 192.168.10.1 -WebBind 192.168.10.1 -Upload
 
 .EXAMPLE
-    .\scripts\build-image.ps1 -NonInteractive -WebPassword "MySecret12345" -Upload
+    $env:WEB_PASSWORD = "MySecret12"
+    .\scripts\build-image.ps1 -NonInteractive -Upload
 #>
 [CmdletBinding()]
 param(
@@ -285,7 +286,7 @@ $UpdateTimeout = Ask-Int -Key "UpdateTimeout" -Label "Таймаут обнов�
 
 $defaultOutput = Join-Path $ProjectDir "dist"
 $OutputDir = Ask-Text -Key "OutputDir" -Label "Каталог для bundle" -Current $OutputDir -Default $defaultOutput -Required
-$OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
+$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 
 # --- проверка -----------------------------------------------------------
 
@@ -297,6 +298,11 @@ Assert-AbsolutePath $ConfigPath "ZAPRET_CONFIG_PATH" -UnderHost
 Assert-AbsolutePath $BackupRoot "ZAPRET_BACKUP_ROOT" -UnderHost
 Assert-IPv4 $WebBind
 Assert-Name $ContainerName "CONTAINER_NAME"
+Assert-Name $WebUser "WEB_USER"
+Assert-Name $SshUser "SSH_USER"
+if ($Router -notmatch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$') {
+    Fail "Router: некорректный адрес роутера"
+}
 Assert-ImageName $Image
 Assert-ServiceName $ZapretService
 

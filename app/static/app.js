@@ -2173,7 +2173,20 @@
     }
   }
 
+  function updateOverwriteHint() {
+    const box = $("preset-overwrite");
+    const hint = $("preset-overwrite-hint");
+    if (!box || !hint) return;
+    const enabled = box.checked;
+    hint.classList.toggle("on", enabled);
+    hint.textContent = enabled
+      ? "обновляются только изменённые пресеты, неизменённые пропускаются"
+      : "существующие пресеты пропускаются, добавляются только новые";
+  }
+
   $("btn-open-presets").addEventListener("click", openPresetModal);
+  $("preset-overwrite").addEventListener("change", updateOverwriteHint);
+  updateOverwriteHint();
   $("btn-preset-close").addEventListener("click", closePresetModal);
   $("btn-preset-close-foot").addEventListener("click", closePresetModal);
   $("btn-preset-reload").addEventListener("click", async () => {

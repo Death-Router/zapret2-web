@@ -96,6 +96,15 @@ def test_github_preset_sync_ui_present():
     assert "async function syncPresetSource(" in script
 
 
+def test_overwrite_hint_explains_import_mode():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP_JS.read_text(encoding="utf-8")
+    assert 'id="preset-overwrite-hint"' in html
+    assert "function updateOverwriteHint(" in script
+    assert "неизменённые пропускаются" in script
+    assert "существующие пресеты пропускаются" in script
+
+
 def test_favicon_exists_and_is_linked():
     assert (STATIC / "favicon.svg").is_file()
     html = INDEX.read_text(encoding="utf-8")

@@ -172,7 +172,8 @@
 
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
-      <label class="check"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
+      <label class="check" id="preset-overwrite-label" title="Без флажка существующие пресеты пропускаются; с флажком обновляются только изменённые"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
+      <span class="overwrite-hint" id="preset-overwrite-hint" aria-live="polite"></span>
       <label class="field">GitHub
         <select id="preset-source">
           <option value="zapretgui">Zapret2 GUI (140 пресетов)</option>

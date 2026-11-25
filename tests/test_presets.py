@@ -264,8 +264,9 @@ def test_check_backfills_missing_source_hash_without_changing_preset(monkeypatch
     )
     presets.sync_remote_presets(source, overwrite=False)
 
-    # Имитируем импорт старой версией: мета есть, хеша исходника нет.
+    # Имитируем импорт старой версией: мета есть, хешей источников нет.
     meta = presets._read_meta("chk-legacy")
+    meta.pop("source_hashes", None)
     meta.pop("source_sha256", None)
     presets._write_meta("chk-legacy", meta)
     before = presets.preset_path("chk-legacy").read_text(encoding="utf-8")
@@ -274,7 +275,7 @@ def test_check_backfills_missing_source_hash_without_changing_preset(monkeypatch
     assert result["unchanged"] == 1
     assert result["unknown"] == 0
     assert presets.preset_path("chk-legacy").read_text(encoding="utf-8") == before
-    assert presets._read_meta("chk-legacy").get("source_sha256")
+    assert presets._read_meta("chk-legacy").get("source_hashes", {}).get(source)
 
 
 def test_check_remote_presets_emits_progress_stages(monkeypatch):

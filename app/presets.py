@@ -760,6 +760,7 @@ def _import_one(
     overwrite: bool,
     source: str,
     validator: Callable[[str, str], None] | None = None,
+    origin: str = "",
 ) -> dict:
     path = preset_path(name)
     if path.exists() and not overwrite:
@@ -855,14 +856,19 @@ def _import_one(
                     pass
             raise
 
+        digest = _sha256(text.encode("utf-8"))
+        hashes = dict(_read_meta(name).get("source_hashes") or {})
+        if origin:
+            hashes[origin] = digest
         _atomic_write_text(path, rewritten)
         _write_meta(
             name,
             {
                 "name": name,
                 "source": source,
+                "origin": origin or None,
+                "source_hashes": hashes,
                 "imported_at": _now(),
-                "source_sha256": _sha256(text.encode("utf-8")),
                 "assets_used": sorted(used),
                 "assets_written": sorted(written),
                 "missing": [],
@@ -870,19 +876,22 @@ def _import_one(
             },
         )
     else:
-        # Пресет не изменился, но хеш исходника мог отсутствовать (старый импорт).
+        # Пресет не изменился, но хеш этого источника мог отсутствовать.
         meta = _read_meta(name)
-        if not meta.get("source_sha256"):
-            meta.update(
-                {
-                    "name": name,
-                    "source": source,
-                    "source_sha256": _sha256(text.encode("utf-8")),
-                    "imported_at": meta.get("imported_at") or _now(),
-                    "strategies": _count_strategies(rewritten),
-                }
-            )
-            _write_meta(name, meta)
+        if origin:
+            hashes = dict(meta.get("source_hashes") or {})
+            if not hashes.get(origin):
+                hashes[origin] = _sha256(text.encode("utf-8"))
+                meta.update(
+                    {
+                        "name": name,
+                        "source": source,
+                        "source_hashes": hashes,
+                        "imported_at": meta.get("imported_at") or _now(),
+                        "strategies": _count_strategies(rewritten),
+                    }
+                )
+                _write_meta(name, meta)
     return {
         "name": name,
         "assets_used": sorted(used),
@@ -896,6 +905,7 @@ def import_tree(
     files: dict[str, bytes],
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
+    origin: str = "",
 ) -> dict:
     if not files:
         raise PresetError("Не передано ни одного файла")
@@ -923,7 +933,7 @@ def import_tree(
             name = _unique_name(_safe_name(base), names)
             names.add(name)
             result = _import_one(
-                name, text, assets, overwrite, rel, validator
+                name, text, assets, overwrite, rel, validator, origin
             )
             used.update(result.pop("assets_used", []))
             written.update(result.pop("assets_written", []))
@@ -1211,7 +1221,8 @@ def check_remote_presets(
             continue
         digest = _sha256(text.encode("utf-8"))
         meta = _read_meta(name)
-        expected = str(meta.get("source_sha256") or "")
+        hashes = dict(meta.get("source_hashes") or {})
+        expected = str(hashes.get(source["id"]) or "")
         if expected:
             if expected == digest:
                 unchanged += 1
@@ -1228,13 +1239,13 @@ def check_remote_presets(
         except OSError:
             same_as_source = False
         if same_as_source:
-            # Хеш исходника отсутствовал (импорт старой версией): кэшируем его,
-            # не меняя сам пресет, чтобы следующие проверки были быстрыми.
+            # Хеш этого источника отсутствовал: кэшируем его, не меняя пресет.
+            hashes[source["id"]] = digest
             meta.update(
                 {
                     "name": name,
                     "source": rel,
-                    "source_sha256": digest,
+                    "source_hashes": hashes,
                     "imported_at": meta.get("imported_at") or _now(),
                 }
             )
@@ -1277,7 +1288,12 @@ def sync_remote_presets(
         raise PresetError(f"Неизвестный источник пресетов: {source_id!r}")
     raw_zip = _download_remote_zip(source["url"])
     files = _extract_source_files(raw_zip, source)
-    result = import_tree(files, overwrite=overwrite, validator=validator)
+    result = import_tree(
+        files,
+        overwrite=overwrite,
+        validator=validator,
+        origin=source["id"],
+    )
     return {
         "source": source["id"],
         "repo": source["repo"],

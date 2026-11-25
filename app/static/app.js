@@ -2212,6 +2212,56 @@
       : "Скачать и импортировать пресеты из выбранного источника";
   }
 
+  async function streamCheckSource(sourceId, onProgress) {
+    const headers = { "Content-Type": "application/json" };
+    if (authOverride) headers.Authorization = authOverride;
+    const response = await fetch("/api/presets/check/stream", {
+      method: "POST",
+      cache: "no-store",
+      headers,
+      body: JSON.stringify({ source: sourceId }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || "HTTP " + response.status);
+    }
+    if (!response.body) {
+      throw new Error("Потоковый ответ недоступен");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let result = null;
+    let failure = null;
+
+    const handleLine = (line) => {
+      const text = line.trim();
+      if (!text) return;
+      const event = JSON.parse(text);
+      if (event.type === "progress") onProgress(event);
+      else if (event.type === "result") result = event.data;
+      else if (event.type === "error") failure = event.message;
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        handleLine(buffer.slice(0, index));
+        buffer = buffer.slice(index + 1);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+
+    if (failure) throw new Error(failure);
+    if (!result) throw new Error("Проверка завершилась без результата");
+    return result;
+  }
+
   async function checkAllPresetSources() {
     if (presetBusy) return;
     const sources = presetData.sources || [];
@@ -2236,12 +2286,23 @@
           (index / sources.length) * 100,
           `проверка ${prefix}: ${source.repo}`
         );
-        progressLog(`${prefix} ${source.repo}: скачивание и сравнение…`, "run");
+        progressLog(`${prefix} ${source.repo}`, "run");
         try {
-          const data = await api("/api/presets/check", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ source: source.id }),
+          const data = await streamCheckSource(source.id, (event) => {
+            if (event.message) {
+              progressLog(
+                `${prefix} ${event.message}`,
+                event.stage === "done" ? "ok" : "run"
+              );
+            }
+            if (typeof event.fraction === "number") {
+              const overall =
+                ((index + event.fraction) / sources.length) * 100;
+              setProgress(
+                overall,
+                `${source.repo}: ${event.message || "проверка…"}`
+              );
+            }
           });
           totalNew += data.new;
           totalChanged += data.changed;

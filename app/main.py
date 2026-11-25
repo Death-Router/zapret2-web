@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import queue
 import secrets
 import shutil
 import threading
@@ -14,7 +16,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -943,6 +945,52 @@ async def preset_check(payload: PresetCheckPayload) -> dict:
         return await run_in_threadpool(check_remote_presets, payload.source)
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/presets/check/stream")
+def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
+    """Проверка источника с потоковой отдачей подзадач (NDJSON)."""
+
+    def events():
+        channel: queue.Queue[dict | None] = queue.Queue()
+        outcome: dict[str, object] = {}
+
+        def run() -> None:
+            try:
+                outcome["result"] = check_remote_presets(
+                    payload.source, progress=channel.put
+                )
+            except Exception as exc:  # noqa: BLE001
+                outcome["error"] = str(exc) or exc.__class__.__name__
+            finally:
+                channel.put(None)
+
+        worker = threading.Thread(target=run, name="preset-check", daemon=True)
+        worker.start()
+        while True:
+            event = channel.get()
+            if event is None:
+                break
+            yield json.dumps({"type": "progress", **event}, ensure_ascii=False) + "\n"
+        worker.join(timeout=5)
+        if "error" in outcome:
+            yield (
+                json.dumps(
+                    {"type": "error", "message": outcome["error"]},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        else:
+            yield (
+                json.dumps(
+                    {"type": "result", "data": outcome.get("result")},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+
+    return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
 @app.post("/api/presets/sync")

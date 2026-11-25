@@ -120,9 +120,11 @@ def test_check_all_sources_option_and_progress_modal():
         "function openProgressDialog(",
         "function setProgress(",
         "function progressLog(",
+        "async function streamCheckSource(",
         "async function checkAllPresetSources(",
     ):
         assert function in script
+    assert "/api/presets/check/stream" in script
 
 
 def test_favicon_exists_and_is_linked():

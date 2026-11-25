@@ -1134,7 +1134,31 @@ def _rewrite_against_existing(
     return rewritten
 
 
-def check_remote_presets(source_id: str) -> dict:
+def _notify(
+    progress: Callable[[dict], None] | None,
+    stage: str,
+    message: str,
+    fraction: float | None = None,
+    current: int | None = None,
+    total: int | None = None,
+) -> None:
+    if progress is None:
+        return
+    progress(
+        {
+            "stage": stage,
+            "message": message,
+            "fraction": fraction,
+            "current": current,
+            "total": total,
+        }
+    )
+
+
+def check_remote_presets(
+    source_id: str,
+    progress: Callable[[dict], None] | None = None,
+) -> dict:
     """Скачать источник и сравнить его пресеты с установленными.
 
     Пресеты не изменяются; в meta лишь кэшируется хеш исходника, если его не было.
@@ -1142,13 +1166,37 @@ def check_remote_presets(source_id: str) -> dict:
     source = REMOTE_SOURCES.get((source_id or "").strip())
     if source is None:
         raise PresetError(f"Неизвестный источник пресетов: {source_id!r}")
+
+    _notify(progress, "download", f"скачивание {source['repo']}…", 0.02)
     raw_zip = _download_remote_zip(source["url"])
+    _notify(
+        progress,
+        "download",
+        f"скачано {max(1, len(raw_zip) // 1024)} КБ",
+        0.30,
+    )
+    _notify(progress, "extract", "распаковка архива…", 0.36)
     files = _extract_source_files(raw_zip, source)
+    _notify(progress, "classify", f"разобрано файлов: {len(files)}", 0.46)
     presets, assets = _classify_files(files)
 
     new = changed = unchanged = unknown = errors = 0
     names: set[str] = set()
-    for rel, text in sorted(presets.items(), key=lambda item: item[0].lower()):
+    total = len(presets)
+    step = max(1, total // 10)
+    _notify(progress, "compare", f"сравнение пресетов (0/{total})", 0.50, 0, total)
+    for index, (rel, text) in enumerate(
+        sorted(presets.items(), key=lambda item: item[0].lower())
+    ):
+        if progress is not None and index and index % step == 0:
+            _notify(
+                progress,
+                "compare",
+                f"сравнение {index}/{total}: {PurePosixPath(rel).name}",
+                0.50 + 0.5 * index / max(1, total),
+                index,
+                total,
+            )
         base = PurePosixPath(rel).stem.strip() or "preset"
         try:
             name = _unique_name(_safe_name(base), names)
@@ -1195,6 +1243,16 @@ def check_remote_presets(source_id: str) -> dict:
         else:
             changed += 1
 
+    _notify(
+        progress,
+        "done",
+        f"готово: новых {new}, изменённых {changed}, без изменений {unchanged}"
+        + (f", без хеша {unknown}" if unknown else "")
+        + (f", ошибок {errors}" if errors else ""),
+        1.0,
+        total,
+        total,
+    )
     return {
         "source": source["id"],
         "repo": source["repo"],

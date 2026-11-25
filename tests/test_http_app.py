@@ -1,4 +1,5 @@
 import base64
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -130,6 +131,50 @@ def test_preset_remote_sources_and_sync_endpoints(client, monkeypatch):
         headers=auth_header(),
     )
     assert bad_check.status_code == 400
+
+
+def test_check_stream_endpoint_streams_progress(client, monkeypatch):
+    def fake(source, progress=None):
+        if progress:
+            progress(
+                {
+                    "stage": "download",
+                    "message": "скачивание",
+                    "fraction": 0.1,
+                    "current": None,
+                    "total": None,
+                }
+            )
+            progress(
+                {
+                    "stage": "done",
+                    "message": "готово",
+                    "fraction": 1.0,
+                    "current": 1,
+                    "total": 1,
+                }
+            )
+        return {
+            "source": source,
+            "presets": 1,
+            "new": 0,
+            "changed": 0,
+            "unchanged": 1,
+            "unknown": 0,
+            "errors": 0,
+        }
+
+    monkeypatch.setattr(main, "check_remote_presets", fake)
+    response = client.post(
+        "/api/presets/check/stream",
+        json={"source": "zapretgui"},
+        headers=auth_header(),
+    )
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    assert [event["type"] for event in events] == ["progress", "progress", "result"]
+    assert events[0]["message"] == "скачивание"
+    assert events[-1]["data"]["unchanged"] == 1
 
 
 def test_password_change_validates_and_updates_auth(client):

@@ -25,3 +25,6 @@ jobs:
 
       - name: Tests
         run: pytest -q
+
+      - name: Preset converter regression tests
+        run: bash scripts/test-preset-converter.sh

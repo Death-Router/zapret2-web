@@ -453,8 +453,8 @@ check_bind_ip() {
     command -v ip >/dev/null 2>&1 || return 0
     if ! ip -4 -o addr show 2>/dev/null \
         | awk '{print $4}' | cut -d/ -f1 | grep -qx "${CFG[WEB_BIND]}"; then
-        if [[ $FORCE -eq 1 ]]; then
-            warn "IP ${CFG[WEB_BIND]} не найден на интерфейсах (--force)"
+        if [[ $FORCE -eq 1 || $DRY_RUN -eq 1 ]]; then
+            warn "IP ${CFG[WEB_BIND]} не найден на интерфейсах"
         else
             die "IP ${CFG[WEB_BIND]} не найден на интерфейсах. Укажите LAN-IP или --force"
         fi
@@ -463,12 +463,24 @@ check_bind_ip() {
 
 check_port() {
     command -v ss >/dev/null 2>&1 || return 0
-    if ss -ltn 2>/dev/null \
-        | awk -v p=":${CFG[WEB_PORT]}$" '$4 ~ p { found=1 } END { exit !found }'; then
-        if [[ $FORCE -eq 1 ]]; then
-            warn "Порт ${CFG[WEB_PORT]} уже занят (--force)"
+    if ss -ltnH 2>/dev/null \
+        | awk -v bind="${CFG[WEB_BIND]}" -v port="${CFG[WEB_PORT]}" '
+            {
+                addr = $4
+                n = split(addr, parts, ":")
+                p = parts[n]
+                if (p != port) next
+                host = substr(addr, 1, length(addr) - length(p) - 1)
+                if (bind == "0.0.0.0" || host == bind || host == "0.0.0.0" || host == "*" || host == "[::]") {
+                    found = 1
+                }
+            }
+            END { exit !found }
+        '; then
+        if [[ $FORCE -eq 1 || $DRY_RUN -eq 1 ]]; then
+            warn "Порт ${CFG[WEB_BIND]}:${CFG[WEB_PORT]} уже занят"
         else
-            die "Порт ${CFG[WEB_PORT]} уже занят. Освободите его или укажите WEB_PORT."
+            die "Порт ${CFG[WEB_BIND]}:${CFG[WEB_PORT]} уже занят. Освободите его или укажите WEB_PORT."
         fi
     fi
 }
@@ -595,7 +607,13 @@ validate_config
 check_docker
 print_summary
 
+if [[ -f "${CFG[ZAPRET_DATA_ROOT]}/managed/auth.json" ]]; then
+    warn "Найден ${CFG[ZAPRET_DATA_ROOT]}/managed/auth.json — он имеет приоритет над WEB_PASSWORD в .env."
+fi
+
 if [[ $DRY_RUN -eq 1 ]]; then
+    check_bind_ip
+    check_port
     printf 'Сгенерированный docker-compose.yml:\n\n'
     render_compose
     printf '\nСгенерированный .env (пароль скрыт):\n\n'
@@ -605,7 +623,7 @@ fi
 
 if [[ $ASSUME_YES -eq 0 ]]; then
     read -rp "Установить/обновить zapret2-web в ${CFG[INSTALL_DIR]}? [y/N] " answer
-    [[ "$answer" =~ ^([Yy]|[Дд]|yes|YES)$ ]] || die "отменено"
+    [[ "$answer" =~ ^([Yy]|[Дд]|[Yy][Ee][Ss]|[Дд][Аа])$ ]] || die "отменено"
 fi
 
 log "Загружаю образ из $IMAGE_TAR"
@@ -629,7 +647,7 @@ fi
 if command -v curl >/dev/null 2>&1; then
     health_host="${CFG[WEB_BIND]}"
     [[ "$health_host" == "0.0.0.0" ]] && health_host="127.0.0.1"
-    if ! curl -fsS --max-time 5 "http://${health_host}:${CFG[WEB_PORT]}/api/health" >/dev/null; then
+    if ! curl -fsS --noproxy '*' --max-time 5 "http://${health_host}:${CFG[WEB_PORT]}/api/health" >/dev/null; then
         warn "HTTP healthcheck не прошёл (возможно, UI слушает другой интерфейс)."
     fi
 fi

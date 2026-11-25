@@ -289,9 +289,20 @@
 
   async function waitForUpdate() {
     const deadline = Date.now() + 15 * 60 * 1000;
+    let consecutiveErrors = 0;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
-      const state = await api("/api/update/status");
+      let state;
+      try {
+        state = await api("/api/update/status");
+        consecutiveErrors = 0;
+      } catch (error) {
+        if (error.status === 401) throw error;
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 8) throw error;
+        showUpdateInfo("ожидание ответа сервера… (" + consecutiveErrors + "/8)");
+        continue;
+      }
       if (state.running) {
         const last = (state.log || []).slice(-1)[0];
         if (last) showUpdateInfo(last);
@@ -684,6 +695,14 @@
       checkbox.checked = draft.enabled;
       checkbox.addEventListener("change", () => {
         draft.enabled = checkbox.checked;
+        if (
+          draft.enabled &&
+          param.type === "bool" &&
+          draft.value !== "1" &&
+          draft.value !== "0"
+        ) {
+          draft.value = control.value;
+        }
         control.disabled = !draft.enabled;
         updateSchemaStatus();
       });
@@ -1205,7 +1224,19 @@
     const back = document.createElement("button");
     back.className = "btn small";
     back.textContent = "← К списку";
-    back.addEventListener("click", applyStrategyEdit);
+    back.addEventListener("click", async () => {
+      if (
+        strategyEditFormChanged() &&
+        !(await confirmDialog("Отменить несохранённые изменения стратегии?", {
+          title: "Несохранённые изменения",
+          danger: true,
+        }))
+      ) {
+        return;
+      }
+      strategyView = "list";
+      renderStrategy();
+    });
 
     const nameLabel = document.createElement("label");
     nameLabel.textContent = "Имя стратегии";
@@ -1484,7 +1515,11 @@
         data.validation && data.validation.skipped
           ? " (dry-run недоступен)"
           : "";
-      setStrategyStatus((restart ? "применено" : "сохранено") + suffix);
+      if (data.changed === false) {
+        setStrategyStatus("изменений в конфиге нет (перезапуск не требовался)");
+      } else {
+        setStrategyStatus((restart ? "применено" : "сохранено") + suffix);
+      }
       log("Стратегии сохранены: " + strategyDraft.length + " шт.", "ok");
       if (data.restart_error) {
         setStrategyStatus("сохранено, но перезапуск: " + data.restart_error);
@@ -1912,9 +1947,11 @@
       setPresetStatus(
         data.restart_error
           ? "сохранено, но перезапуск: " + data.restart_error
-          : restart
-            ? "применено"
-            : "сохранено без перезапуска"
+          : data.changed === false
+            ? "изменений в конфиге нет (перезапуск не требовался)"
+            : restart
+              ? "применено"
+              : "сохранено без перезапуска"
       );
     } catch (error) {
       setPresetStatus("ошибка: " + error.message);
@@ -3409,8 +3446,39 @@
     $("log").innerHTML = '<div class="log-empty">пока пусто</div>';
   });
 
+  async function resumeUpdateIfNeeded() {
+    try {
+      const state = await api("/api/update/status");
+      if (state.running) {
+        setUpdateBusy(true);
+        showUpdateInfo("обновление выполняется…");
+        try {
+          const result = await waitForUpdate();
+          await loadVersion();
+          await refresh();
+          showUpdateInfo(
+            "Обновлено до " + (result.to || "новой версии")
+          );
+          showToast("Обновление zapret2 завершено", "ok");
+        } catch (error) {
+          showUpdateInfo("ошибка: " + error.message);
+          log("Обновление: " + error.message, "err");
+        } finally {
+          setUpdateBusy(false);
+        }
+      } else if (state.interrupted) {
+        showUpdateInfo(
+          "Предыдущее обновление прервалось — проверьте маркер lock"
+        );
+      }
+    } catch (error) {
+      // Игнорируем на старте (например, до авторизации).
+    }
+  }
+
   applyButtons(null);
   refresh();
   loadVersion();
+  resumeUpdateIfNeeded();
   setInterval(refresh, 3000);
 })();

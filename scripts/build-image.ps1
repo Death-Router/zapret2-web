@@ -417,7 +417,7 @@ $envLines = @(
     "WEB_BIND=$WebBind",
     "WEB_PORT=$WebPort",
     "WEB_USER=$WebUser",
-    "WEB_PASSWORD=$WebPassword",
+    "WEB_PASSWORD='$WebPassword'",
     "ZAPRET_SERVICE=$ZapretService",
     "CONTROL_MODE=$ControlMode",
     "CONTROL_TIMEOUT=$ControlTimeout",
@@ -543,18 +543,25 @@ if ($Upload) {
 
     Write-Host ""
     Write-Host "==> Копирование bundle на $target" -ForegroundColor Cyan
-    & ssh @sshArgs $target "rm -rf $bundleRemote && mkdir -p $bundleRemote"
+    & ssh @sshArgs -- $target "rm -rf $bundleRemote && mkdir -p -m 700 $bundleRemote"
     if ($LASTEXITCODE -ne 0) { Fail "ssh не смог подготовить $bundleRemote" }
 
-    foreach ($file in $bundleFiles) {
-        & scp @sshArgs $file "${target}:${bundleRemote}/"
-        if ($LASTEXITCODE -ne 0) { Fail "scp не удался: $file" }
-    }
+    try {
+        foreach ($file in $bundleFiles) {
+            & scp @sshArgs -- $file "${target}:${bundleRemote}/"
+            if ($LASTEXITCODE -ne 0) { Fail "scp не удался: $file" }
+        }
+        & ssh @sshArgs -- $target "chmod 600 $bundleRemote/install.env"
+        if ($LASTEXITCODE -ne 0) { Fail "Не удалось выставить права на install.env" }
 
-    Write-Host ""
-    Write-Host "==> Запуск установщика на роутере" -ForegroundColor Cyan
-    & ssh @sshArgs $target "sudo bash $bundleRemote/install-router.sh --yes"
-    if ($LASTEXITCODE -ne 0) { Fail "Установщик завершился с ошибкой" }
+        Write-Host ""
+        Write-Host "==> Запуск установщика на роутере" -ForegroundColor Cyan
+        & ssh @sshArgs -- $target "sudo bash $bundleRemote/install-router.sh --yes"
+        if ($LASTEXITCODE -ne 0) { Fail "Установщик завершился с ошибкой" }
+    }
+    finally {
+        & ssh @sshArgs -- $target "rm -rf $bundleRemote" 2>$null
+    }
 
     Write-Host ""
     Write-Host "==> Установка завершена" -ForegroundColor Green

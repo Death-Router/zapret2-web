@@ -110,6 +110,10 @@ def validate_strategy_lines(lines: list[str]) -> None:
     if len(lines) > 5000:
         raise StrategyError("Слишком много строк в стратегии")
     for line in lines:
+        if "\n" in line or "\r" in line or "\x00" in line:
+            raise StrategyError(
+                "Строка стратегии не должна содержать переводы строк или нулевые байты"
+            )
         stripped = line.strip()
         if not stripped:
             continue
@@ -121,8 +125,6 @@ def validate_strategy_lines(lines: list[str]) -> None:
             raise StrategyError(
                 f"Строка должна начинаться с --: {stripped[:100]}"
             )
-        if "\x00" in stripped:
-            raise StrategyError("Недопустимый нулевой байт")
         if "`" in stripped or "$(" in stripped:
             raise StrategyError(
                 "Подстановка команд ($(...) или обратные кавычки) недопустима"
@@ -131,6 +133,10 @@ def validate_strategy_lines(lines: list[str]) -> None:
 
 def validate_global_lines(lines: list[str]) -> None:
     for line in lines:
+        if "\n" in line or "\r" in line or "\x00" in line:
+            raise StrategyError(
+                "Глобальная строка не должна содержать переводы строк или нулевые байты"
+            )
         stripped = line.strip()
         if not stripped:
             continue
@@ -150,6 +156,7 @@ def serialize_strategy_set(data: StrategySet) -> str:
     if len(data.strategies) > 500:
         raise StrategyError("Слишком много стратегий")
 
+    validate_global_lines(data.global_lines)
     global_lines = _trim_blank(
         [line.rstrip() for line in data.global_lines]
     )
@@ -164,8 +171,16 @@ def serialize_strategy_set(data: StrategySet) -> str:
         )
         validate_strategy_lines(lines)
         name = (strategy.name or "").strip()
-        if "\n" in name or "\x00" in name:
-            raise StrategyError("Недопустимое имя стратегии")
+        if (
+            "\n" in name
+            or "\r" in name
+            or "\x00" in name
+            or "`" in name
+            or "$" in name
+        ):
+            raise StrategyError(
+                "Недопустимое имя стратегии: запрещены $, обратные кавычки и переводы строк"
+            )
         if name:
             lines.insert(0, f"--name={name}")
         blocks.append(lines)
@@ -220,20 +235,36 @@ def _parse_port_intervals(text: str) -> list[tuple[int, int]]:
         token = token.strip()
         if not token:
             continue
-        try:
-            if "-" in token:
-                start_text, end_text = token.split("-", 1)
-                start, end = int(start_text), int(end_text)
-            else:
-                start = end = int(token)
-        except ValueError as exc:
-            raise StrategyError(f"Некорректный порт: {token!r}") from exc
+        if "-" in token:
+            start_text, end_text = token.split("-", 1)
+            if not (
+                start_text.isascii()
+                and start_text.isdigit()
+                and end_text.isascii()
+                and end_text.isdigit()
+            ):
+                raise StrategyError(f"Некорректный порт: {token!r}")
+            start, end = int(start_text), int(end_text)
+        else:
+            if not (token.isascii() and token.isdigit()):
+                raise StrategyError(f"Некорректный порт: {token!r}")
+            start = end = int(token)
         if start > end:
             start, end = end, start
-        if start < 0 or end > 65535:
+        if start < 1 or end > 65535:
             raise StrategyError(f"Порт вне диапазона: {token!r}")
         intervals.append((start, end))
     return intervals
+
+
+def validate_port_spec(value: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    if "\n" in raw or "\r" in raw or "\x00" in raw:
+        raise StrategyError(f"Некорректный порт: {value!r}")
+    _parse_port_intervals(raw)
+    return ",".join(token.strip() for token in raw.split(",") if token.strip())
 
 
 def merge_ports(current: str, needed: str) -> str:

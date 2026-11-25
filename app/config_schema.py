@@ -440,11 +440,24 @@ def validate_value(name: str, value: str, meta: dict) -> str:
     elif kind == "textarea":
         if len(value) > 200_000:
             raise SchemaError(f"{name}: слишком большой текст")
-        if "\x00" in value:
-            raise SchemaError(f"{name}: нулевые байты недопустимы")
+        if "\x00" in value or "\r" in value:
+            raise SchemaError(f"{name}: недопустимые управляющие символы")
+        if "`" in value or "$(" in value:
+            raise SchemaError(
+                f"{name}: подстановка команд ($(...) или обратные кавычки) недопустима"
+            )
+    elif kind == "raw":
+        if len(value) > 4096:
+            raise SchemaError(f"{name}: значение слишком длинное")
+        if "\n" in value or "\r" in value or "\x00" in value:
+            raise SchemaError(f"{name}: перевод строки недопустим")
     else:
         if len(value) > 4096:
             raise SchemaError(f"{name}: значение слишком длинное")
-        if "\n" in value or "\x00" in value:
+        if "\n" in value or "\r" in value or "\x00" in value:
             raise SchemaError(f"{name}: перевод строки недопустим")
+        if "`" in value or "$(" in value:
+            raise SchemaError(
+                f"{name}: подстановка команд ($(...) или обратные кавычки) недопустима"
+            )
     return value

@@ -101,7 +101,13 @@ detect_bind_ip() {
 }
 
 gen_password() {
-    LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 12
+    local out="" chunk=""
+    while (( ${#out} < 12 )); do
+        chunk="$(dd if=/dev/urandom bs=64 count=1 2>/dev/null \
+            | LC_ALL=C tr -dc 'A-Za-z0-9' || true)"
+        out+="$chunk"
+    done
+    printf '%s' "${out:0:12}"
 }
 
 host_path() {
@@ -368,17 +374,17 @@ services:
     ports:
       - "${WEB_BIND}:${WEB_PORT}:8080"
     environment:
-      ZAPRET_SERVICE: ${ZAPRET_SERVICE}
-      CONTROL_MODE: ${CONTROL_MODE}
-      CONTROL_TIMEOUT: ${CONTROL_TIMEOUT}
-      WEB_USER: ${WEB_USER}
-      WEB_PASSWORD: ${WEB_PASSWORD}
-      ZAPRET_CONFIG_PATH: ${ZAPRET_CONFIG_PATH}
-      ZAPRET_BIN: ${ZAPRET_BIN}
-      ZAPRET_DATA_ROOT: ${ZAPRET_DATA_ROOT}
-      ZAPRET_INSTALL_DIR: ${ZAPRET_INSTALL_DIR}
-      ZAPRET_UPDATE_TIMEOUT: ${ZAPRET_UPDATE_TIMEOUT}
-      ZAPRET_BACKUP_ROOT: ${ZAPRET_BACKUP_ROOT}
+      ZAPRET_SERVICE: "${ZAPRET_SERVICE}"
+      CONTROL_MODE: "${CONTROL_MODE}"
+      CONTROL_TIMEOUT: "${CONTROL_TIMEOUT}"
+      WEB_USER: "${WEB_USER}"
+      WEB_PASSWORD: "${WEB_PASSWORD}"
+      ZAPRET_CONFIG_PATH: "${ZAPRET_CONFIG_PATH}"
+      ZAPRET_BIN: "${ZAPRET_BIN}"
+      ZAPRET_DATA_ROOT: "${ZAPRET_DATA_ROOT}"
+      ZAPRET_INSTALL_DIR: "${ZAPRET_INSTALL_DIR}"
+      ZAPRET_UPDATE_TIMEOUT: "${ZAPRET_UPDATE_TIMEOUT}"
+      ZAPRET_BACKUP_ROOT: "${ZAPRET_BACKUP_ROOT}"
     volumes:
       - /:/host:rslave
       - ${ZAPRET_DATA_ROOT}:${ZAPRET_DATA_ROOT}
@@ -473,7 +479,7 @@ write_files() {
     local tmp_compose="$dir/docker-compose.yml.new.$$"
 
     mkdir -p "$dir"
-    render_env > "$tmp_env"
+    ( umask 077 && render_env > "$tmp_env" )
     chmod 600 "$tmp_env"
     render_compose > "$tmp_compose"
     chmod 644 "$tmp_compose"

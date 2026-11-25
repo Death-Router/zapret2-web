@@ -158,12 +158,45 @@ def _replace_ref(text: str, raw: str, replacement: str) -> str:
     return pattern.sub(lambda _match: replacement, text)
 
 
+def _safe_asset_target(
+    kind: str, rel: str, conflict_digest: str | None = None
+) -> Path:
+    if kind not in KINDS:
+        raise PresetError(f"Недопустимый тип ассета: {kind!r}")
+    if not rel or "\x00" in rel or "\\" in rel:
+        raise PresetError(f"Недопустимый путь ассета: {kind}/{rel}")
+    posix = PurePosixPath(rel)
+    if posix.is_absolute() or any(
+        part in ("", ".", "..") for part in posix.parts
+    ):
+        raise PresetError(f"Недопустимый путь ассета: {kind}/{rel}")
+    if re.match(r"^[A-Za-z]:", posix.parts[0]):
+        raise PresetError(f"Недопустимый путь ассета: {kind}/{rel}")
+    raw_base = DATA_ROOT / kind
+    if conflict_digest is not None:
+        raw_base = raw_base / "_presets" / conflict_digest
+    candidate = raw_base.joinpath(*posix.parts)
+    try:
+        resolved_base = raw_base.resolve()
+        resolved_target = candidate.resolve()
+    except OSError as exc:
+        raise PresetError(f"Недопустимый путь ассета: {kind}/{rel}") from exc
+    if resolved_target == resolved_base or not resolved_target.is_relative_to(
+        resolved_base
+    ):
+        raise PresetError(
+            f"Путь ассета выходит за пределы каталога: {kind}/{rel}"
+        )
+    return candidate
+
+
 @functools.lru_cache(maxsize=4096)
 def _split_ref(raw: str, default_kind: str) -> tuple[str, str] | None:
     value = raw.strip().strip('"').replace("\\", "/")
     if not value or value.startswith("$") or "://" in value:
         return None
-    value = value.lstrip("./")
+    while value.startswith("./"):
+        value = value[2:]
     parts = [part for part in value.split("/") if part and part != "."]
     if not parts:
         return None
@@ -197,7 +230,7 @@ def _split_ref(raw: str, default_kind: str) -> tuple[str, str] | None:
             and not lowered[-1].endswith((".txt", ".list", ".gz"))
         ):
             return None
-        return default_kind, value
+        return default_kind, "/".join(parts)
     return None
 
 
@@ -244,11 +277,19 @@ def check_assets(text: str) -> list[str]:
     for ref in asset_refs(text):
         if ref["kind"] == "windivert" or ref.get("optional"):
             continue
-        target = DATA_ROOT / ref["kind"] / ref["rel"]
+        try:
+            target = _safe_asset_target(ref["kind"], ref["rel"])
+        except PresetError:
+            missing.append(f"{ref['kind']}/{ref['rel']}")
+            continue
         if target.exists():
             continue
         raw_path = Path(ref["raw"])
-        if raw_path.is_absolute() and raw_path.exists():
+        if (
+            raw_path.is_absolute()
+            and ".." not in raw_path.parts
+            and raw_path.exists()
+        ):
             continue
         missing.append(f"{ref['kind']}/{ref['rel']}")
     return missing
@@ -257,15 +298,30 @@ def check_assets(text: str) -> list[str]:
 def asset_details(text: str) -> list[dict]:
     details: list[dict] = []
     for ref in asset_refs(text):
-        target = DATA_ROOT / ref["kind"] / ref["rel"]
+        if ref["kind"] == "windivert":
+            details.append(
+                {
+                    "kind": ref["kind"],
+                    "rel": ref["rel"],
+                    "path": ref["raw"],
+                    "exists": True,
+                    "optional": bool(ref.get("optional")),
+                }
+            )
+            continue
+        try:
+            target = _safe_asset_target(ref["kind"], ref["rel"])
+            exists = target.exists()
+            path_str = str(target)
+        except PresetError:
+            exists = False
+            path_str = f"{ref['kind']}/{ref['rel']}"
         details.append(
             {
                 "kind": ref["kind"],
                 "rel": ref["rel"],
-                "path": str(target)
-                if ref["kind"] != "windivert"
-                else ref["raw"],
-                "exists": ref["kind"] == "windivert" or target.exists(),
+                "path": path_str,
+                "exists": exists,
                 "optional": bool(ref.get("optional")),
             }
         )
@@ -388,7 +444,6 @@ def list_presets() -> list[dict]:
         return items
 
     exists_cache: dict[tuple[str, str, str], bool] = {}
-    root_str = str(DATA_ROOT)
     txt_entries: list[os.DirEntry[str]] = []
     json_mtimes: dict[str, int] = {}
 
@@ -436,10 +491,18 @@ def list_presets() -> list[dict]:
                 akey = (kind, rel, raw)
                 ok = exists_cache.get(akey)
                 if ok is None:
-                    ok = os.path.exists(os.path.join(root_str, kind, rel))
+                    try:
+                        target = _safe_asset_target(kind, rel)
+                        ok = target.exists()
+                    except PresetError:
+                        ok = False
                     if not ok:
                         raw_path = Path(raw)
-                        ok = raw_path.is_absolute() and raw_path.exists()
+                        ok = (
+                            raw_path.is_absolute()
+                            and ".." not in raw_path.parts
+                            and raw_path.exists()
+                        )
                     exists_cache[akey] = ok
                 if not ok:
                     missing.append(f"{kind}/{rel}")
@@ -670,8 +733,8 @@ def _import_one(
     for ref in refs:
         if ref["kind"] == "windivert":
             continue
+        target = _safe_asset_target(ref["kind"], ref["rel"])
         source_data = _find_asset(assets, ref["kind"], ref["rel"])
-        target = DATA_ROOT / ref["kind"] / ref["rel"]
 
         if source_data is None:
             if (
@@ -679,9 +742,11 @@ def _import_one(
                 and ref["kind"] == "lists"
                 and target.name.lower().startswith("list-")
             ):
-                alt_target = target.with_name(target.name[5:])
-                if alt_target.exists():
-                    target = alt_target
+                alt_name = target.name[5:]
+                if alt_name and alt_name not in (".", ".."):
+                    alt_target = target.with_name(alt_name)
+                    if alt_target.exists():
+                        target = alt_target
             if not target.exists():
                 if ref.get("optional"):
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -699,12 +764,10 @@ def _import_one(
                 except OSError:
                     same = False
                 if not same:
-                    target = (
-                        DATA_ROOT
-                        / ref["kind"]
-                        / "_presets"
-                        / _sha256(source_data)[:16]
-                        / ref["rel"]
+                    target = _safe_asset_target(
+                        ref["kind"],
+                        ref["rel"],
+                        conflict_digest=_sha256(source_data)[:16],
                     )
                     _atomic_write_bytes(target, source_data)
                     written.add(str(target))

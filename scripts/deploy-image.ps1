@@ -16,12 +16,34 @@ param(
     [string]$User = "oleg",
     [string]$Key = "$HOME\.ssh\zapret_router",
     [string]$RemoteDir = "/opt/zapret2-web",
-    [string]$Image = "zapret2-web:latest"
+    [string]$Image = "zapret2-web:latest",
+    [switch]$SyncCompose
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Router -notmatch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$') {
+    throw "Некорректный адрес роутера: $Router"
+}
+if ($User -notmatch '^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$') {
+    throw "Некорректное имя SSH-пользователя: $User"
+}
+$RemoteDir = $RemoteDir.TrimEnd('/')
+if (-not $RemoteDir -or $RemoteDir -eq "/" -or $RemoteDir -notmatch '^/[A-Za-z0-9._/+@-]+$' -or $RemoteDir -match '(^|/)\.\.(/|$)') {
+    throw "Некорректный удалённый каталог: $RemoteDir"
+}
+if ($Image -notmatch '^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$') {
+    throw "Некорректное имя образа: $Image"
+}
+
 $projectDir = Split-Path -Parent $PSScriptRoot
-$sshArgs = @("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", $Key)
+$sshArgs = @("-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes")
+if ($Key) {
+    $sshArgs += @("-i", $Key)
+}
+$target = "${User}@${Router}"
+$tar = Join-Path $env:TEMP ("zapret2-web-" + [System.Guid]::NewGuid().ToString("N") + ".tar")
+$remoteTar = "/tmp/zapret2-web-deploy.tar"
 
 Push-Location $projectDir
 try {
@@ -29,24 +51,32 @@ try {
     docker build -t $Image .
     if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
 
-    $tar = Join-Path $env:TEMP "zapret2-web.tar"
     Write-Host "==> docker save -> $tar"
     docker save -o $tar $Image
     if ($LASTEXITCODE -ne 0) { throw "docker save failed" }
 
-    Write-Host "==> scp -> ${User}@${Router}"
-    & ssh @sshArgs "${User}@${Router}" "rm -rf ${RemoteDir}/app ${RemoteDir}/tools && mkdir -p ${RemoteDir}"
-    & scp @sshArgs -r app tools Dockerfile requirements.txt docker-compose.yml .env.example "${User}@${Router}:${RemoteDir}/"
-    & scp @sshArgs $tar "${User}@${Router}:/tmp/zapret2-web.tar"
-    if ($LASTEXITCODE -ne 0) { throw "scp failed" }
+    Write-Host "==> scp -> $target"
+    & ssh @sshArgs -- $target "mkdir -p '$RemoteDir' && rm -rf '$RemoteDir/app' '$RemoteDir/tools'"
+    if ($LASTEXITCODE -ne 0) { throw "ssh prepare failed" }
+
+    $copyItems = @("app", "tools", "Dockerfile", "requirements.txt", ".env.example")
+    if ($SyncCompose) {
+        $copyItems += "docker-compose.yml"
+    }
+    & scp @sshArgs -r -- @copyItems "${target}:${RemoteDir}/"
+    if ($LASTEXITCODE -ne 0) { throw "scp project files failed" }
+
+    & scp @sshArgs -- $tar "${target}:${remoteTar}"
+    if ($LASTEXITCODE -ne 0) { throw "scp image tar failed" }
 
     Write-Host "==> docker load + compose up"
-    & ssh @sshArgs "${User}@${Router}" "sudo docker load -i /tmp/zapret2-web.tar && rm -f /tmp/zapret2-web.tar && cd $RemoteDir && sudo docker compose up -d --no-build"
+    $remoteCmd = "trap 'rm -f $remoteTar' EXIT; sudo docker load -i $remoteTar && cd '$RemoteDir' && sudo docker compose up -d --no-build"
+    & ssh @sshArgs -- $target $remoteCmd
     if ($LASTEXITCODE -ne 0) { throw "remote deploy failed" }
 
-    Remove-Item $tar -Force -ErrorAction SilentlyContinue
     Write-Host "==> done"
 }
 finally {
+    Remove-Item $tar -Force -ErrorAction SilentlyContinue
     Pop-Location
 }

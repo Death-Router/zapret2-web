@@ -8,9 +8,10 @@ import shutil
 import tarfile
 import tempfile
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from app.config_store import ConfigError, ConfigStore
+from app.fsutil import atomic_write_bytes
 from app.lists import ListError, save_list
 from app.presets import PresetError, preset_path, save_preset
 
@@ -223,6 +224,15 @@ def restore_list(kind: str, filename: str) -> dict:
     return {"restored": target}
 
 
+def _data_archive_filter(
+    tarinfo: tarfile.TarInfo,
+) -> tarfile.TarInfo | None:
+    parts = PurePosixPath(tarinfo.name.replace("\\", "/")).parts
+    if parts == ("zapret2", "managed", "auth.json"):
+        return None
+    return tarinfo
+
+
 def create_data_archive() -> dict:
     BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = _now()
@@ -231,11 +241,23 @@ def create_data_archive() -> dict:
     config_name = f"config-{stamp}"
     config_path = BACKUP_ROOT / config_name
     try:
-        with tarfile.open(data_path, "w:gz") as archive:
-            archive.add(DATA_ROOT, arcname="zapret2")
-        config_path.write_bytes(CONFIG_PATH.read_bytes())
-        os.chmod(config_path, 0o600)
+        fd = os.open(
+            data_path,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o600,
+        )
+        with os.fdopen(fd, "wb") as raw_handle:
+            with tarfile.open(fileobj=raw_handle, mode="w:gz") as archive:
+                archive.add(
+                    DATA_ROOT,
+                    arcname="zapret2",
+                    filter=_data_archive_filter,
+                )
+        os.chmod(data_path, 0o600)
+        atomic_write_bytes(config_path, CONFIG_PATH.read_bytes(), mode=0o600)
     except (OSError, tarfile.TarError) as exc:
+        data_path.unlink(missing_ok=True)
+        config_path.unlink(missing_ok=True)
         raise BackupError(f"Не удалось создать архив: {exc}") from exc
     return {
         "data": data_name,
@@ -282,13 +304,19 @@ def replace_data_root(extracted: Path) -> None:
     source = extracted / "zapret2"
     if not source.is_dir():
         raise BackupError("В архиве нет каталога zapret2")
+    auth_file = DATA_ROOT / "managed" / "auth.json"
+    preserved_auth: bytes | None = None
     try:
+        if auth_file.is_file():
+            preserved_auth = auth_file.read_bytes()
         for child in DATA_ROOT.iterdir():
             if child.is_dir():
                 shutil.rmtree(child)
             else:
                 child.unlink()
         shutil.copytree(source, DATA_ROOT, dirs_exist_ok=True)
+        if auth_file.is_file():
+            auth_file.unlink()
         for root, _directories, files in os.walk(DATA_ROOT):
             os.chmod(root, 0o755)
             for filename in files:
@@ -296,5 +324,7 @@ def replace_data_root(extracted: Path) -> None:
                     os.chmod(os.path.join(root, filename), 0o644)
                 except OSError:
                     pass
+        if preserved_auth is not None:
+            atomic_write_bytes(auth_file, preserved_auth, mode=0o600)
     except OSError as exc:
         raise BackupError(f"Не удалось восстановить данные: {exc}") from exc

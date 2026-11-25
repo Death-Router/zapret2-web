@@ -101,7 +101,13 @@ detect_bind_ip() {
 }
 
 gen_password() {
-    LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 12
+    local out="" chunk=""
+    while (( ${#out} < 12 )); do
+        chunk="$(dd if=/dev/urandom bs=64 count=1 2>/dev/null \
+            | LC_ALL=C tr -dc 'A-Za-z0-9' || true)"
+        out+="$chunk"
+    done
+    printf '%s' "${out:0:12}"
 }
 
 ask() {
@@ -317,7 +323,7 @@ umask 077
     printf 'WEB_BIND=%s\n' "$WEB_BIND"
     printf 'WEB_PORT=%s\n' "$WEB_PORT"
     printf 'WEB_USER=%s\n' "$WEB_USER"
-    printf 'WEB_PASSWORD=%s\n' "$WEB_PASSWORD"
+    printf "WEB_PASSWORD='%s'\n" "$WEB_PASSWORD"
     printf 'ZAPRET_SERVICE=%s\n' "$ZAPRET_SERVICE"
     printf 'CONTROL_MODE=%s\n' "$CONTROL_MODE"
     printf 'CONTROL_TIMEOUT=%s\n' "$CONTROL_TIMEOUT"
@@ -382,10 +388,12 @@ mkdir -p "$STAGE/$BUNDLE_NAME"
 cp "$OUTPUT/$IMAGE_ARCHIVE_NAME" "$ENV_PATH" \
    "$OUTPUT/install-router.sh" "$README" "$OUTPUT/SHA256SUMS" \
    "$STAGE/$BUNDLE_NAME/"
+umask 077
 tar -czf "$ARCHIVE_PATH" -C "$STAGE" "$BUNDLE_NAME"
 rm -rf "$STAGE"
 STAGE=""
-chmod 644 "$ARCHIVE_PATH"
+chmod 600 "$ARCHIVE_PATH"
+umask 022
 ARCHIVE_SHA256="$(sha256sum "$ARCHIVE_PATH" | awk '{print $1}')"
 ( cd "$OUTPUT" && printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256" )
 chmod 644 "$OUTPUT/$ARCHIVE_NAME.sha256"

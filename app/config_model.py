@@ -55,7 +55,13 @@ def encode_scalar(value: str) -> str:
 
 def encode_assignment(name: str, value: str) -> str:
     if "\n" in value:
-        body = value.strip("\n").replace("\\", "\\\\").replace('"', '\\"')
+        body = (
+            value.strip("\n")
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("`", "\\`")
+            .replace("$", "\\$")
+        )
         return f'{name}="\n{body}\n"'
     return f"{name}={encode_scalar(value)}"
 

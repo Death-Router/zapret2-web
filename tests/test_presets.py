@@ -207,3 +207,42 @@ def test_download_remote_zip_retries_on_transient_dns_error(monkeypatch):
     data = presets._download_remote_zip("https://example.test/archive.zip")
     assert data == b"PK-zip-bytes"
     assert len(attempts) == 3
+
+
+def test_import_rejects_asset_path_traversal():
+    escaped = presets.DATA_ROOT.parent / "escaped-pwn.lua"
+    escaped.unlink(missing_ok=True)
+    files = {
+        "presets/evil-traversal.txt": b"--lua-init=@lua/../../escaped-pwn.lua --name=x\n",
+        "lua/escaped-pwn.lua": b"-- pwned\n",
+    }
+    result = import_tree(files, overwrite=True)
+    assert result["imported"] == []
+    assert result["errors"]
+    assert not escaped.exists()
+
+    escaped_dir = presets.DATA_ROOT.parent / "escaped-auto-dir"
+    files_auto = {
+        "presets/evil-auto.txt": b"--hostlist-auto=lists/../../escaped-auto-dir/auto.txt --name=x\n",
+    }
+    result_auto = import_tree(files_auto, overwrite=True)
+    assert result_auto["imported"] == []
+    assert result_auto["errors"]
+    assert not escaped_dir.exists()
+
+
+def test_split_ref_preserves_leading_slash_for_absolute_paths():
+    assert presets._split_ref("/etc/hosts.txt", "lists") is None
+    assert presets._split_ref("./lists/a.txt", "lists") == ("lists", "a.txt")
+
+
+def test_check_assets_and_details_do_not_probe_outside_data_root():
+    outside = presets.DATA_ROOT.parent / "outside-secret.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    try:
+        text = "--hostlist=lists/../../outside-secret.txt\n"
+        assert presets.check_assets(text) == ["lists/../../outside-secret.txt"]
+        details = presets.asset_details(text)
+        assert details and details[0]["exists"] is False
+    finally:
+        outside.unlink(missing_ok=True)

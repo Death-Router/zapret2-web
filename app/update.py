@@ -828,8 +828,15 @@ class Updater:
             )
             counter += 1
         try:
-            with tarfile.open(target, "w:gz") as archive:
-                archive.add(self.install, arcname=self.install.name)
+            fd = os.open(
+                target,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+            )
+            with os.fdopen(fd, "wb") as raw_handle:
+                with tarfile.open(fileobj=raw_handle, mode="w:gz") as archive:
+                    archive.add(self.install, arcname=self.install.name)
+            os.chmod(target, 0o600)
         except (OSError, tarfile.TarError) as exc:
             target.unlink(missing_ok=True)
             raise UpdateError(

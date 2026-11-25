@@ -85,6 +85,7 @@ from app.strategies import (
     serialize_strategy_set,
     summarize,
     validate_global_lines,
+    validate_port_spec,
 )
 from app.update import UpdateError, Updater, check_updates
 from app.validator import DryRunError, DryRunValidator
@@ -646,7 +647,7 @@ def _apply_strategy_set(
                     entry.value, str(ports_input.get(key) or "")
                 )
             else:
-                value = str(ports_input.get(key) or "")
+                value = validate_port_spec(str(ports_input.get(key) or ""))
         except StrategyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         updates[param] = {"value": value, "enabled": True}

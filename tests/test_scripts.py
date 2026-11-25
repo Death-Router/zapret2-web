@@ -27,3 +27,44 @@ def test_installer_declares_locals_in_validate_config():
     }
     assert assigned == {"actual"}
     assert "local key value zapret_dir host_config actual" in body
+
+
+@pytest.mark.parametrize("name", ["build-image.sh", "install-router.sh"])
+def test_gen_password_avoids_sigpipe_pattern(name):
+    text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+    assert "tr -dc 'A-Za-z0-9' < /dev/urandom | head -c" not in text
+    assert "dd if=/dev/urandom" in text
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
+@pytest.mark.parametrize("name", ["build-image.sh", "install-router.sh"])
+def test_gen_password_runs_cleanly_under_pipefail(name):
+    text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+    body = "gen_password() {" + text.split("gen_password() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    cmd = f"set -euo pipefail\n{body}gen_password\n"
+    result = subprocess.run(
+        ["bash", "-c", cmd], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout) == 12
+    assert result.stdout.isalnum()
+
+
+def test_scripts_protect_password_and_quote_yaml():
+    installer = (ROOT / "scripts" / "install-router.sh").read_text(encoding="utf-8")
+    assert 'WEB_PASSWORD: "${WEB_PASSWORD}"' in installer
+    assert "umask 077 && render_env" in installer
+
+    build_sh = (ROOT / "scripts" / "build-image.sh").read_text(encoding="utf-8")
+    assert 'chmod 600 "$ARCHIVE_PATH"' in build_sh
+    assert "WEB_PASSWORD='%s'" in build_sh
+
+    build_ps1 = (ROOT / "scripts" / "build-image.ps1").read_text(encoding="utf-8")
+    assert '"WEB_PASSWORD=\'$WebPassword\'"' in build_ps1
+    assert "mkdir -p -m 700 $bundleRemote" in build_ps1
+    assert "rm -rf $bundleRemote" in build_ps1
+
+    deploy_ps1 = (ROOT / "scripts" / "deploy-image.ps1").read_text(encoding="utf-8")
+    assert '$RemoteDir -eq "/"' in deploy_ps1
+    assert "Remove-Item $tar" in deploy_ps1
+    assert "finally" in deploy_ps1

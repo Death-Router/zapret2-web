@@ -121,12 +121,14 @@ class ConfigStore:
             raise ConfigError(f"Не удалось записать конфиг: {exc}") from exc
 
     def _prune_locked(self) -> None:
-        backups = sorted(
-            self.path.parent.glob(f"{self.path.name}.bak.*"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        )
-        for old in backups[self.keep_backups :]:
+        items: list[tuple[float, Path]] = []
+        for path in self.path.parent.glob(f"{self.path.name}.bak.*"):
+            try:
+                items.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        items.sort(key=lambda pair: pair[0], reverse=True)
+        for _mtime, old in items[self.keep_backups :]:
             try:
                 old.unlink()
             except OSError:
@@ -148,6 +150,8 @@ class ConfigStore:
                 ["sh", "-n", tmp_name],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 check=False,
             )

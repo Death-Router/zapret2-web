@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -102,8 +103,8 @@ def preset_path(name: str) -> Path:
     try:
         if path.resolve().parent != PRESETS_DIR.resolve():
             raise PresetError("Путь пресета выходит за пределы каталога")
-    except OSError:
-        pass
+    except (OSError, RuntimeError) as exc:
+        raise PresetError(f"Не удалось проверить путь пресета: {exc}") from exc
     return path
 
 
@@ -429,6 +430,7 @@ def convert_preset(data: bytes, filename: str) -> dict:
         }
 
 
+_PRESET_LIST_LOCK = threading.Lock()
 _PRESET_LIST_CACHE: dict[
     str,
     tuple[
@@ -464,12 +466,15 @@ def list_presets() -> list[dict]:
         return items
 
     txt_entries.sort(key=lambda e: e.name.lower())
+    seen_paths: set[str] = set()
     for entry in txt_entries:
+        seen_paths.add(entry.path)
         name = entry.name[:-4]
         try:
             stat = entry.stat()
             key = (stat.st_mtime_ns, stat.st_size, json_mtimes.get(name, 0))
-            cached = _PRESET_LIST_CACHE.get(entry.path)
+            with _PRESET_LIST_LOCK:
+                cached = _PRESET_LIST_CACHE.get(entry.path)
             if cached and cached[0] == key:
                 req_assets, strategies, imported_at = cached[1]
             else:
@@ -482,10 +487,11 @@ def list_presets() -> list[dict]:
                 )
                 strategies = _count_strategies(text)
                 imported_at = _read_meta(name).get("imported_at")
-                _PRESET_LIST_CACHE[entry.path] = (
-                    key,
-                    (req_assets, strategies, imported_at),
-                )
+                with _PRESET_LIST_LOCK:
+                    _PRESET_LIST_CACHE[entry.path] = (
+                        key,
+                        (req_assets, strategies, imported_at),
+                    )
 
             missing: list[str] = []
             for kind, rel, raw in req_assets:
@@ -525,6 +531,10 @@ def list_presets() -> list[dict]:
             )
         except (OSError, UnicodeDecodeError):
             continue
+    with _PRESET_LIST_LOCK:
+        stale = [k for k in _PRESET_LIST_CACHE if k not in seen_paths]
+        for k in stale:
+            _PRESET_LIST_CACHE.pop(k, None)
     return items
 
 
@@ -759,6 +769,8 @@ def _import_one(
     missing: list[str] = []
     used: set[str] = set()
     written: set[str] = set()
+    pending_writes: list[tuple[Path, bytes]] = []
+    pending_dirs: list[Path] = []
     rewritten = text
 
     for ref in refs:
@@ -780,7 +792,7 @@ def _import_one(
                         target = alt_target
             if not target.exists():
                 if ref.get("optional"):
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                    pending_dirs.append(target.parent)
                     used.add(str(target))
                     final_text = str(target)
                     if ref["raw"] != final_text:
@@ -800,10 +812,10 @@ def _import_one(
                         ref["rel"],
                         conflict_digest=_sha256(source_data)[:16],
                     )
-                    _atomic_write_bytes(target, source_data)
+                    pending_writes.append((target, source_data))
                     written.add(str(target))
             else:
-                _atomic_write_bytes(target, source_data)
+                pending_writes.append((target, source_data))
                 written.add(str(target))
 
         used.add(str(target))
@@ -817,15 +829,31 @@ def _import_one(
         )
 
     unchanged = False
-    if path.exists() and not written:
+    if path.exists() and not pending_writes:
         try:
             unchanged = path.read_text(encoding="utf-8") == rewritten
         except OSError:
             unchanged = False
 
     if not unchanged:
-        if validator is not None:
-            validator(name, rewritten)
+        newly_created: list[Path] = []
+        try:
+            for directory in pending_dirs:
+                directory.mkdir(parents=True, exist_ok=True)
+            for target_path, target_data in pending_writes:
+                existed = target_path.exists()
+                _atomic_write_bytes(target_path, target_data)
+                if not existed:
+                    newly_created.append(target_path)
+            if validator is not None:
+                validator(name, rewritten)
+        except Exception:
+            for created in newly_created:
+                try:
+                    created.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
         _atomic_write_text(path, rewritten)
         _write_meta(

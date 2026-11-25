@@ -430,10 +430,35 @@ def validate_value(name: str, value: str, meta: dict) -> str:
         if not re.fullmatch(r"0x[0-9a-fA-F]+", value):
             raise SchemaError(f"{name}: ожидается hex вида 0x40000000")
     elif kind == "ports":
-        if value and not re.fullmatch(r"\d+(?:[-,]\d+)*", value):
-            raise SchemaError(
-                f"{name}: ожидается список портов, например 80,443,8000-8100"
-            )
+        if value:
+            for token in value.split(","):
+                if not token:
+                    raise SchemaError(
+                        f"{name}: ожидается список портов, например 80,443,8000-8100"
+                    )
+                if "-" in token:
+                    parts = token.split("-")
+                    if len(parts) != 2 or not all(
+                        p.isascii() and p.isdigit() for p in parts
+                    ):
+                        raise SchemaError(
+                            f"{name}: некорректный диапазон портов {token!r}"
+                        )
+                    start, end = int(parts[0]), int(parts[1])
+                    if start < 1 or end > 65535 or start > end:
+                        raise SchemaError(
+                            f"{name}: диапазон портов вне 1..65535: {token!r}"
+                        )
+                else:
+                    if not (token.isascii() and token.isdigit()):
+                        raise SchemaError(
+                            f"{name}: ожидается список портов, например 80,443,8000-8100"
+                        )
+                    port = int(token)
+                    if port < 1 or port > 65535:
+                        raise SchemaError(
+                            f"{name}: порт вне диапазона 1..65535: {token!r}"
+                        )
     elif kind == "enum":
         if value not in meta.get("options", []):
             raise SchemaError(f"{name}: недопустимое значение {value!r}")

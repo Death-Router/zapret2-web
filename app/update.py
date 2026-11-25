@@ -883,13 +883,15 @@ class Updater:
         return target
 
     def _prune_backups(self) -> list[str]:
-        backups = sorted(
-            self.backup_root.glob("zapret2-*.tar.gz"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        )
+        items: list[tuple[float, Path]] = []
+        for path in self.backup_root.glob("zapret2-*.tar.gz"):
+            try:
+                items.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        items.sort(key=lambda pair: pair[0], reverse=True)
         removed: list[str] = []
-        for old in backups[_KEEP_UPDATE_BACKUPS:]:
+        for _mtime, old in items[_KEEP_UPDATE_BACKUPS:]:
             try:
                 old.unlink()
                 removed.append(old.name)

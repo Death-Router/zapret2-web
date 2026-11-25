@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -12,8 +13,9 @@ from datetime import datetime, timezone
 
 ALLOWED_ACTIONS = ("start", "stop", "restart")
 
-# Имя юнита не должно давать возможности подсунуть лишние аргументы systemctl.
-_SERVICE_RE = re.compile(r"^[A-Za-z0-9@_.:\-]+$")
+# Имя юнита не должно начинаться с '-' или давать подсунуть лишние аргументы systemctl.
+_SERVICE_RE = re.compile(r"^[A-Za-z0-9@_.:][A-Za-z0-9@_.:\-]*$")
+_PID_RE = re.compile(r"^[1-9][0-9]*$")
 
 
 class ControlError(RuntimeError):
@@ -38,11 +40,25 @@ class Settings:
         if mode not in ("auto", "nsenter", "systemctl", "mock"):
             raise ValueError(f"Неизвестный CONTROL_MODE: {mode!r}")
 
+        nsenter_target = (os.getenv("NSENTER_TARGET") or "1").strip()
+        if not _PID_RE.match(nsenter_target):
+            raise ValueError(f"Некорректный NSENTER_TARGET: {nsenter_target!r}")
+
+        timeout_raw = (os.getenv("CONTROL_TIMEOUT") or "20").strip()
+        try:
+            timeout = float(timeout_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"Некорректный CONTROL_TIMEOUT: {timeout_raw!r}"
+            ) from exc
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"CONTROL_TIMEOUT должен быть > 0: {timeout_raw!r}")
+
         return cls(
             service=service,
             mode=mode,
-            nsenter_target=(os.getenv("NSENTER_TARGET") or "1").strip(),
-            timeout=float(os.getenv("CONTROL_TIMEOUT") or "20"),
+            nsenter_target=nsenter_target,
+            timeout=timeout,
             bin_path=(
                 os.getenv("ZAPRET_BIN") or "/opt/zapret2/nfq2/nfqws2"
             ).strip(),
@@ -114,6 +130,8 @@ class ServiceControl:
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout or self.settings.timeout,
                 check=False,
             )
@@ -123,6 +141,8 @@ class ServiceControl:
             raise ControlError(
                 f"Команда не завершилась за {timeout or self.settings.timeout:g} с"
             ) from exc
+        except OSError as exc:
+            raise ControlError(f"Не удалось выполнить {cmd[0]}: {exc}") from exc
 
     def run_host(
         self,
@@ -142,7 +162,6 @@ class ServiceControl:
         proc = self._run(
             [
                 "show",
-                self.settings.service,
                 "-p",
                 "ActiveState",
                 "-p",
@@ -151,6 +170,8 @@ class ServiceControl:
                 "UnitFileState",
                 "-p",
                 "ActiveEnterTimestamp",
+                "--",
+                self.settings.service,
             ]
         )
         if proc.returncode != 0:
@@ -240,7 +261,7 @@ class ServiceControl:
             self._mock_action(action)
             return self.status()
 
-        proc = self._run([action, self.settings.service])
+        proc = self._run([action, "--", self.settings.service])
         if proc.returncode != 0:
             message = (
                 (proc.stderr or proc.stdout or "").strip()

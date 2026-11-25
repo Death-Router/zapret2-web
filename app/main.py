@@ -6,8 +6,11 @@ import logging
 import os
 import secrets
 import shutil
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -97,9 +100,18 @@ logging.basicConfig(
 logger = logging.getLogger("zapret2.web")
 
 _READ_CHUNK = 1024 * 1024
+_MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
+_AUTH_FAIL_WINDOW = 60.0
+_AUTH_MAX_FAILS = 15
+_AUTH_MAX_TRACKED_IPS = 1024
+_MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "static" / "index.html"
+HOST_ROOT = Path(os.getenv("HOST_ROOT", "/host"))
+
+_auth_lock = threading.Lock()
+_auth_failures: dict[str, list[float]] = {}
 
 try:
     AUTH = load_auth_settings(os.environ, default_data_root=DATA_ROOT)
@@ -235,11 +247,87 @@ app.mount(
 )
 
 
+def _client_key(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _is_auth_rate_limited(client: str, now: float) -> bool:
+    with _auth_lock:
+        recent = [
+            ts for ts in _auth_failures.get(client, ()) if now - ts < _AUTH_FAIL_WINDOW
+        ]
+        if recent:
+            _auth_failures[client] = recent
+        else:
+            _auth_failures.pop(client, None)
+        return len(recent) >= _AUTH_MAX_FAILS
+
+
+def _record_auth_failure(client: str, now: float) -> None:
+    with _auth_lock:
+        if (
+            client not in _auth_failures
+            and len(_auth_failures) >= _AUTH_MAX_TRACKED_IPS
+        ):
+            _auth_failures.clear()
+        recent = [
+            ts for ts in _auth_failures.get(client, ()) if now - ts < _AUTH_FAIL_WINDOW
+        ]
+        recent.append(now)
+        _auth_failures[client] = recent
+
+
+def _clear_auth_failures(client: str) -> None:
+    with _auth_lock:
+        _auth_failures.pop(client, None)
+
+
+@app.middleware("http")
+async def request_guard(request: Request, call_next):
+    if request.method in _MUTATING_METHODS:
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return Response("Forbidden (cross-site request)", status_code=403)
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            host = (request.headers.get("host") or "").strip().lower()
+            parsed_origin = urlparse(origin)
+            origin_host = parsed_origin.netloc.lower()
+            if origin.lower() == "null" or not origin_host or (host and origin_host != host):
+                return Response("Forbidden (invalid origin)", status_code=403)
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if not content_type.startswith("multipart/form-data"):
+        raw_len = request.headers.get("content-length")
+        if raw_len is not None:
+            try:
+                content_length = int(raw_len)
+            except ValueError:
+                return Response("Bad Content-Length", status_code=400)
+            if content_length > _MAX_JSON_BODY_BYTES:
+                return Response("Payload Too Large", status_code=413)
+
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def basic_auth(request: Request, call_next):
     # /api/health открыт для HEALTHCHECK контейнера.
-    if AUTH.enabled and request.url.path != "/api/health":
-        if not is_authorized(request.headers.get("authorization"), AUTH):
+    with _auth_lock:
+        current_auth = AUTH
+    if current_auth.enabled and request.url.path != "/api/health":
+        client = _client_key(request)
+        now = time.monotonic()
+        header = request.headers.get("authorization")
+        if header and _is_auth_rate_limited(client, now):
+            return Response(
+                "Too Many Requests",
+                status_code=429,
+                headers={"Retry-After": str(int(_AUTH_FAIL_WINDOW))},
+            )
+        if not is_authorized(header, current_auth):
+            if header:
+                _record_auth_failure(client, now)
             return Response(
                 "Unauthorized",
                 status_code=401,
@@ -247,6 +335,7 @@ async def basic_auth(request: Request, call_next):
                     "WWW-Authenticate": 'Basic realm="zapret2", charset="UTF-8"'
                 },
             )
+        _clear_auth_failures(client)
     return await call_next(request)
 
 
@@ -321,29 +410,31 @@ def version_info() -> dict:
 @app.post("/api/auth/password")
 def auth_change_password(payload: PasswordChangePayload) -> dict:
     global AUTH
-    if not AUTH.enabled:
-        raise HTTPException(status_code=400, detail="Авторизация отключена")
-    if not secrets.compare_digest(
-        payload.current_password.encode("utf-8"),
-        AUTH.password.encode("utf-8"),
-    ):
-        raise HTTPException(status_code=400, detail="Неверный текущий пароль")
-    try:
-        save_persisted_password(
-            DATA_ROOT,
-            AUTH.user,
-            payload.new_password,
-            host_env_path=Path("/host/opt/zapret2-web/.env"),
-        )
-    except PasswordValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except OSError as exc:
-        raise HTTPException(
-            status_code=500, detail=f"Не удалось сохранить пароль: {exc}"
-        ) from exc
-    AUTH = AuthSettings(user=AUTH.user, password=payload.new_password)
-    logger.info("Пароль пользователя %s изменён через веб-интерфейс", AUTH.user)
-    return {"ok": True, "user": AUTH.user}
+    with _auth_lock:
+        if not AUTH.enabled:
+            raise HTTPException(status_code=400, detail="Авторизация отключена")
+        if not secrets.compare_digest(
+            payload.current_password.encode("utf-8"),
+            AUTH.password.encode("utf-8"),
+        ):
+            raise HTTPException(status_code=400, detail="Неверный текущий пароль")
+        try:
+            save_persisted_password(
+                DATA_ROOT,
+                AUTH.user,
+                payload.new_password,
+                host_env_path=HOST_ROOT / "opt" / "zapret2-web" / ".env",
+            )
+        except PasswordValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Не удалось сохранить пароль: {exc}"
+            ) from exc
+        AUTH = AuthSettings(user=AUTH.user, password=payload.new_password)
+        user = AUTH.user
+    logger.info("Пароль пользователя %s изменён через веб-интерфейс", user)
+    return {"ok": True, "user": user}
 
 
 @app.get("/api/update/check")
@@ -399,11 +490,13 @@ def _ensure_not_updating() -> None:
 def config_write(payload: ConfigPayload) -> dict:
     _ensure_not_updating()
     try:
-        return config_store.write(payload.content)
+        result = config_store.write(payload.content)
     except ConfigNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clear_active_preset()
+    return result
 
 
 def _read_config_or_raise() -> dict:
@@ -499,6 +592,9 @@ def config_values(payload: ConfigValuesPayload) -> dict:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if "NFQWS2_OPT" in normalized:
+        clear_active_preset()
 
     return {
         "ok": True,
@@ -1102,6 +1198,7 @@ def _restore_config_content(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clear_active_preset()
 
     response: dict = {
         "ok": True,
@@ -1151,38 +1248,43 @@ def backups_data_restore(payload: BackupDataRestorePayload) -> dict:
             status_code=400,
             detail="Для восстановления данных введите RESTORE",
         )
+    _ensure_not_updating()
+    try:
+        extracted = extract_data_archive(payload.filename)
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     try:
         safety = create_data_archive()
     except BackupError as exc:
+        shutil.rmtree(extracted, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    extracted = None
     status = None
     try:
         control.action("stop")
-        extracted = extract_data_archive(payload.filename)
         replace_data_root(extracted)
         status = control.action("start")
         if status.get("state") != "active":
             raise ControlError("сервис не запустился после восстановления данных")
     except (BackupError, ControlError, OSError) as exc:
         rollback_error = None
+        safety_extract: Path | None = None
         try:
-            if extracted:
-                shutil.rmtree(extracted, ignore_errors=True)
             safety_extract = extract_data_archive(safety["data"])
             replace_data_root(safety_extract)
-            shutil.rmtree(safety_extract, ignore_errors=True)
             control.action("start")
         except Exception as rollback_exc:  # noqa: BLE001
             rollback_error = str(rollback_exc)
+        finally:
+            if safety_extract is not None:
+                shutil.rmtree(safety_extract, ignore_errors=True)
         detail = f"Восстановление не удалось: {exc}"
         if rollback_error:
             detail += f"; откат тоже не удался: {rollback_error}"
         raise HTTPException(status_code=500, detail=detail) from exc
     finally:
-        if extracted:
-            shutil.rmtree(extracted, ignore_errors=True)
+        shutil.rmtree(extracted, ignore_errors=True)
 
     return {
         "ok": True,

@@ -35,8 +35,10 @@ _PRESET_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+)\.txt$")
 _LIST_BACKUP_RE = re.compile(rf"^(.+?\.txt)\.({_TS}(?:-\d+)?)$")
 _LIST_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+\.txt)$")
 _CONFIG_BAK_RE = re.compile(r"^config\.bak\..+")
-_DATA_RE = re.compile(rf"^data-{_TS}\.tar\.gz$")
-_CONFIG_ARCHIVE_RE = re.compile(rf"^config-{_TS}$")
+_DATA_RE = re.compile(rf"^data-{_TS}(?:-\d+)?\.tar\.gz$")
+_CONFIG_ARCHIVE_RE = re.compile(rf"^config-{_TS}(?:-\d+)?$")
+MAX_ARCHIVE_MEMBERS = 20_000
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 
 
 class BackupError(RuntimeError):
@@ -55,8 +57,8 @@ def _safe_child(directory: Path, filename: str) -> Path:
     try:
         if path.resolve().parent != directory.resolve():
             raise BackupError("Путь выходит за пределы каталога")
-    except OSError:
-        pass
+    except (OSError, RuntimeError) as exc:
+        raise BackupError(f"Не удалось проверить путь: {exc}") from exc
     return path
 
 
@@ -237,14 +239,22 @@ def _data_archive_filter(
 def create_data_archive() -> dict:
     BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = _now()
-    data_name = f"data-{stamp}.tar.gz"
+    suffix = ""
+    counter = 1
+    while (
+        (BACKUP_ROOT / f"data-{stamp}{suffix}.tar.gz").exists()
+        or (BACKUP_ROOT / f"config-{stamp}{suffix}").exists()
+    ):
+        suffix = f"-{counter}"
+        counter += 1
+    data_name = f"data-{stamp}{suffix}.tar.gz"
     data_path = BACKUP_ROOT / data_name
-    config_name = f"config-{stamp}"
+    config_name = f"config-{stamp}{suffix}"
     config_path = BACKUP_ROOT / config_name
     try:
         fd = os.open(
             data_path,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
             0o600,
         )
         with os.fdopen(fd, "wb") as raw_handle:
@@ -282,6 +292,9 @@ def extract_data_archive(filename: str) -> Path:
     try:
         with tarfile.open(path, "r:gz") as archive:
             members = archive.getmembers()
+            if len(members) > MAX_ARCHIVE_MEMBERS:
+                raise BackupError("Слишком много файлов в архиве")
+            total_bytes = 0
             for member in members:
                 name = member.name
                 if name.startswith("/") or ".." in Path(name).parts:
@@ -292,10 +305,17 @@ def extract_data_archive(filename: str) -> Path:
                     raise BackupError(
                         f"Специальный файл в архиве: {name}"
                     )
+                if member.isfile():
+                    total_bytes += max(0, member.size)
+                    if total_bytes > MAX_ARCHIVE_BYTES:
+                        raise BackupError("Распакованный архив слишком большой")
             archive.extractall(target, members=members, filter="data")
         if not (target / "zapret2").is_dir():
             raise BackupError("В архиве нет каталога zapret2")
         return target
+    except BackupError:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
     except (OSError, tarfile.TarError) as exc:
         shutil.rmtree(target, ignore_errors=True)
         raise BackupError(f"Не удалось распаковать архив: {exc}") from exc

@@ -35,6 +35,12 @@
   let dialogPrevFocus = null;
 
   function openDialog(onOk, onCancel, focusTarget) {
+    if (dialogCancelHandler) {
+      const prevCancel = dialogCancelHandler;
+      dialogOkHandler = null;
+      dialogCancelHandler = null;
+      prevCancel();
+    }
     dialogOkHandler = onOk;
     dialogCancelHandler = onCancel;
     dialogPrevFocus = document.activeElement;
@@ -114,15 +120,6 @@
   });
   $("dialog-input").addEventListener("keydown", (event) => {
     if (event.key === "Enter") resolveDialog(true);
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("dialog-overlay").classList.contains("hidden")
-    ) {
-      event.stopImmediatePropagation();
-      resolveDialog(false);
-    }
   });
 
   const INLINE_VIEWS = [
@@ -252,6 +249,15 @@
     return "Basic " + btoa(binary);
   }
 
+  function clearAuthOverride() {
+    authOverride = null;
+    try {
+      sessionStorage.removeItem("z2w_auth");
+    } catch (error) {
+      // sessionStorage может быть недоступен в приватном режиме.
+    }
+  }
+
   async function api(path, options = {}) {
     const headers = { ...(options.headers || {}) };
     if (authOverride && !headers.Authorization) {
@@ -262,6 +268,9 @@
       ...options,
       headers,
     });
+    if (response.status === 401 && authOverride) {
+      clearAuthOverride();
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const detail = data.detail;
@@ -271,7 +280,9 @@
       } else if (detail && typeof detail === "object") {
         message = detail.message || JSON.stringify(detail);
       }
-      throw new Error(message);
+      const err = new Error(message);
+      err.status = response.status;
+      throw err;
     }
     return data;
   }
@@ -293,6 +304,9 @@
   }
 
   let offline = false;
+  let authFailed = false;
+  let refreshInFlight = false;
+  let refreshSeq = 0;
 
   function setOffline(value) {
     offline = value;
@@ -304,18 +318,39 @@
   }
 
   async function refresh() {
-    if (busy) return;
+    if (busy || refreshInFlight) return;
+    refreshInFlight = true;
+    const seq = ++refreshSeq;
     try {
-      renderStatus(await api("/api/status"));
+      const status = await api("/api/status");
+      if (seq !== refreshSeq || busy) return;
+      renderStatus(status);
+      authFailed = false;
       if (offline) {
         offline = false;
         showToast("Соединение восстановлено", "ok");
       }
     } catch (error) {
+      if (seq !== refreshSeq || busy) return;
+      if (error.status === 401) {
+        if (!authFailed) {
+          authFailed = true;
+          $("state-badge").className = "badge failed";
+          $("state-text").textContent = "нужен вход";
+          applyButtons("unknown");
+          showToast(
+            "Требуется повторная авторизация — обновите страницу",
+            "err"
+          );
+        }
+        return;
+      }
       if (!offline) {
         setOffline(true);
         showToast("Нет связи с сервером", "err");
       }
+    } finally {
+      refreshInFlight = false;
     }
   }
 
@@ -343,6 +378,8 @@
     const info = SERVICE_ACTIONS[action];
     if (!info || busy) return;
     if (info.confirm && !(await confirmDialog(info.confirm))) return;
+    if (busy) return;
+    refreshSeq++;
     busy = true;
     applyButtons(lastState);
     log(info.request + "…", "pending");
@@ -457,6 +494,7 @@
       $("config-meta").textContent = data.size + " Б · изменён " + fmtMtime(data.mtime);
       $("config-status").textContent = "сохранено, бэкап создан";
       log("Конфиг сохранён", "ok");
+      if (schemaData) await loadSchema(true);
       if (restart) {
         $("config-status").textContent = "перезапуск…";
         const status = await api("/api/service/restart", { method: "POST" });
@@ -485,6 +523,7 @@
   let schemaDraft = new Map();
   let schemaGroup = null;
   let schemaRaw = false;
+  let schemaBusy = false;
 
   function schemaEnabled(param) {
     return param.required ? true : param.active;
@@ -507,8 +546,8 @@
     const count = Object.keys(changesFromDraft()).length;
     $("schema-status").textContent =
       extra || (count ? "изменено параметров: " + count : "изменений нет");
-    $("btn-schema-save").disabled = count === 0;
-    $("btn-schema-apply").disabled = count === 0;
+    $("btn-schema-save").disabled = schemaBusy || count === 0;
+    $("btn-schema-apply").disabled = schemaBusy || count === 0;
   }
 
   function schemaGroups() {
@@ -747,11 +786,19 @@
   }
 
   async function saveSchema(restart) {
+    if (schemaBusy || (restart && busy)) return;
     const updates = changesFromDraft();
     if (!Object.keys(updates).length) return;
+    schemaBusy = true;
+    if (restart) {
+      refreshSeq++;
+      busy = true;
+      applyButtons(lastState);
+    }
     $("schema-status").textContent = "сохранение…";
     $("btn-schema-save").disabled = true;
     $("btn-schema-apply").disabled = true;
+    let statusMessage = restart ? "применено" : "сохранено";
     try {
       const data = await api("/api/config/values", {
         method: "PUT",
@@ -767,11 +814,16 @@
       }
       await loadSchema(true);
       await loadConfig();
-      updateSchemaStatus(restart ? "применено" : "сохранено");
     } catch (error) {
-      $("schema-status").textContent = "ошибка: " + error.message;
+      statusMessage = "ошибка: " + error.message;
       log("Параметры: " + error.message, "err");
-      updateSchemaStatus();
+    } finally {
+      schemaBusy = false;
+      if (restart) {
+        busy = false;
+        applyButtons(lastState);
+      }
+      updateSchemaStatus(statusMessage);
     }
   }
 
@@ -793,14 +845,6 @@
   $("btn-schema-apply").addEventListener("click", () => saveSchema(true));
   $("schema-view").addEventListener("click", (event) => {
     if (event.target === $("schema-view")) closeSchemaModal();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("schema-view").classList.contains("hidden")
-    ) {
-      closeSchemaModal();
-    }
   });
 
   // --- стратегии -------------------------------------------------------
@@ -1378,7 +1422,7 @@
   }
 
   async function saveStrategies(restart) {
-    if (strategyBusy || !strategyDirty() || !strategyDraft.length) return;
+    if (strategyBusy || !strategyDirty() || !strategyDraft.length || (restart && busy)) return;
     if (
       restart &&
       !(await confirmDialog(
@@ -1388,8 +1432,14 @@
     ) {
       return;
     }
+    if (strategyBusy || (restart && busy)) return;
 
     strategyBusy = true;
+    if (restart) {
+      refreshSeq++;
+      busy = true;
+      applyButtons(lastState);
+    }
     updateStrategyFooter();
     setStrategyStatus(
       restart ? "проверка и применение…" : "проверка и сохранение…"
@@ -1441,11 +1491,16 @@
         log("Перезапуск: " + data.restart_error, "err");
       }
       await loadConfig();
+      if (schemaData) await loadSchema(true);
     } catch (error) {
       setStrategyStatus("ошибка: " + error.message);
       log("Стратегии: " + error.message, "err");
     } finally {
       strategyBusy = false;
+      if (restart) {
+        busy = false;
+        applyButtons(lastState);
+      }
       updateStrategyFooter();
     }
   }
@@ -1512,15 +1567,6 @@
   }
   setupStrategyDrop($("btn-strategy-import"));
   setupStrategyDrop($("strategy-body"));
-
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("strategy-view").classList.contains("hidden")
-    ) {
-      closeStrategyModal();
-    }
-  });
 
   // --- пресеты ---------------------------------------------------------
 
@@ -1755,8 +1801,9 @@
     updatePresetHeader();
   }
 
-  async function loadPresets() {
-    presetBusy = true;
+  async function loadPresets(nested = false) {
+    if (!nested && presetBusy) return;
+    if (!nested) presetBusy = true;
     $("preset-body").textContent = "загрузка…";
     setPresetToolbarStatus("");
     try {
@@ -1784,7 +1831,7 @@
       $("preset-body").textContent = "ошибка: " + error.message;
       setPresetStatus("ошибка: " + error.message);
     } finally {
-      presetBusy = false;
+      if (!nested) presetBusy = false;
     }
   }
 
@@ -1830,7 +1877,7 @@
   }
 
   async function applyPreset(name, restart) {
-    if (presetBusy) return;
+    if (presetBusy || (restart && busy)) return;
     if (
       restart &&
       !(await confirmDialog(
@@ -1840,7 +1887,13 @@
     ) {
       return;
     }
+    if (presetBusy || (restart && busy)) return;
     presetBusy = true;
+    if (restart) {
+      refreshSeq++;
+      busy = true;
+      applyButtons(lastState);
+    }
     setPresetStatus("применение…");
     try {
       const data = await api("/api/presets/apply", {
@@ -1853,7 +1906,9 @@
         "Пресет «" + name + "» " + (restart ? "применён" : "сохранён"),
         "ok"
       );
-      await loadPresets();
+      await loadPresets(true);
+      if (configLoaded) await loadConfig();
+      if (schemaData) await loadSchema(true);
       setPresetStatus(
         data.restart_error
           ? "сохранено, но перезапуск: " + data.restart_error
@@ -1866,6 +1921,10 @@
       log("Пресет: " + error.message, "err");
     } finally {
       presetBusy = false;
+      if (restart) {
+        busy = false;
+        applyButtons(lastState);
+      }
     }
   }
 
@@ -1913,7 +1972,7 @@
       const note = data.missing.length
         ? "сохранено, не хватает: " + data.missing.slice(0, 3).join(", ")
         : "сохранено";
-      await loadPresets();
+      await loadPresets(true);
       setPresetStatus(note);
     } catch (error) {
       setPresetStatus("ошибка: " + error.message);
@@ -1937,7 +1996,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, new_name: newName }),
       });
-      await loadPresets();
+      await loadPresets(true);
       setPresetStatus("скопировано: " + newName);
     } catch (error) {
       setPresetStatus("ошибка: " + error.message);
@@ -1953,12 +2012,13 @@
     ) {
       return;
     }
+    if (presetBusy) return;
     presetBusy = true;
     try {
       await api("/api/presets/" + encodeURIComponent(name), {
         method: "DELETE",
       });
-      await loadPresets();
+      await loadPresets(true);
       setPresetStatus("в корзину: " + name);
     } catch (error) {
       setPresetStatus("ошибка: " + error.message);
@@ -1982,30 +2042,8 @@
         method: "POST",
         body: form,
       });
-      const summary =
-        "импортировано " +
-        data.imported.length +
-        ", пропущено " +
-        data.skipped.length +
-        ", ошибок " +
-        data.errors.length +
-        ", ассетов: " +
-        (data.assets_used ?? data.assets_copied) +
-        " (записано " +
-        data.assets_copied +
-        ")";
-      await loadPresets();
-      setPresetToolbarStatus(summary);
-      if (data.errors.length) {
-        const first = data.errors
-          .slice(0, 3)
-          .map((item) => item.preset + ": " + item.error)
-          .join(" | ");
-        setPresetStatus(
-          "ошибок: " + data.errors.length + " — подробности в журнале"
-        );
-        log("Импорт пресетов: " + first, "err");
-      }
+      await loadPresets(true);
+      applyPresetImportResult(data, "Импорт ZIP (" + file.name + ")");
     } catch (error) {
       setPresetToolbarStatus("ошибка: " + error.message);
       log("Импорт пресетов: " + error.message, "err");
@@ -2085,7 +2123,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source: sourceId, overwrite }),
       });
-      await loadPresets();
+      await loadPresets(true);
       applyPresetImportResult(data, "GitHub (" + meta.repo + ")");
     } catch (error) {
       setPresetToolbarStatus("ошибка: " + error.message);
@@ -2101,7 +2139,19 @@
   $("btn-open-presets").addEventListener("click", openPresetModal);
   $("btn-preset-close").addEventListener("click", closePresetModal);
   $("btn-preset-close-foot").addEventListener("click", closePresetModal);
-  $("btn-preset-reload").addEventListener("click", loadPresets);
+  $("btn-preset-reload").addEventListener("click", async () => {
+    if (presetBusy) return;
+    if (
+      presetEditDirty() &&
+      !(await confirmDialog("Обновить список без сохранения изменений?", {
+        title: "Несохранённые изменения",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    await loadPresets();
+  });
   $("btn-preset-sync").addEventListener("click", syncPresetSource);
   $("btn-preset-import").addEventListener("click", async () => {
     if (
@@ -2129,14 +2179,6 @@
   });
   $("preset-view").addEventListener("click", (event) => {
     if (event.target === $("preset-view")) closePresetModal();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("preset-view").classList.contains("hidden")
-    ) {
-      closePresetModal();
-    }
   });
 
   // --- списки ----------------------------------------------------------
@@ -2390,8 +2432,9 @@
     updateListHeader();
   }
 
-  async function loadLists() {
-    listBusy = true;
+  async function loadLists(nested = false) {
+    if (!nested && listBusy) return;
+    if (!nested) listBusy = true;
     $("list-body").textContent = "загрузка…";
     setListToolbarStatus("");
     try {
@@ -2407,7 +2450,7 @@
       $("list-body").textContent = "ошибка: " + error.message;
       setListStatus("ошибка: " + error.message);
     } finally {
-      listBusy = false;
+      if (!nested) listBusy = false;
     }
   }
 
@@ -2431,9 +2474,9 @@
     $("list-view").classList.add("hidden");
   }
 
-  async function openListEdit(name) {
-    if (listBusy) return;
-    listBusy = true;
+  async function openListEdit(name, nested = false) {
+    if (!nested && listBusy) return;
+    if (!nested) listBusy = true;
     setListStatus("загрузка…");
     try {
       const data = await api("/api/lists/" + encodeURIComponent(name));
@@ -2447,14 +2490,14 @@
     } catch (error) {
       setListStatus("ошибка: " + error.message);
     } finally {
-      listBusy = false;
+      if (!nested) listBusy = false;
     }
   }
 
-  async function validateListEdit() {
+  async function validateListEdit(preserveStatus = false) {
     const textarea = $("list-content");
     if (!textarea) return;
-    setListStatus("проверка…");
+    if (!preserveStatus) setListStatus("проверка…");
     try {
       const validation = await api("/api/lists/validate", {
         method: "POST",
@@ -2463,18 +2506,20 @@
       });
       listValidation = validation;
       renderListValidation(validation);
-      setListStatus(
-        validation.ok
-          ? "проверено"
-          : "ошибки: " + validation.error_count
-      );
+      if (!preserveStatus) {
+        setListStatus(
+          validation.ok
+            ? "проверено"
+            : "ошибки: " + validation.error_count
+        );
+      }
     } catch (error) {
-      setListStatus("ошибка: " + error.message);
+      if (!preserveStatus) setListStatus("ошибка: " + error.message);
     }
   }
 
   async function saveListEdit(restart) {
-    if (listBusy || !listEditName) return;
+    if (listBusy || !listEditName || (restart && busy)) return;
     if (
       restart &&
       !(await confirmDialog("Сохранить список и перезапустить zapret2?", {
@@ -2483,13 +2528,20 @@
     ) {
       return;
     }
+    if (listBusy || !listEditName || (restart && busy)) return;
     const textarea = $("list-content");
     if (!textarea) return;
+    const savedName = listEditName;
     listBusy = true;
+    if (restart) {
+      refreshSeq++;
+      busy = true;
+      applyButtons(lastState);
+    }
     setListStatus(restart ? "применение…" : "сохранение…");
     try {
       const data = await api(
-        "/api/lists/" + encodeURIComponent(listEditName),
+        "/api/lists/" + encodeURIComponent(savedName),
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -2512,15 +2564,20 @@
         renderStatus(status);
         note += ", zapret2 перезапущен";
       }
-      await loadLists();
+      await loadLists(true);
       setListStatus(note);
-      log("Список " + listEditName + ": " + note, "ok");
+      log("Список " + savedName + ": " + note, "ok");
     } catch (error) {
-      setListStatus("ошибка: " + error.message);
-      log("Список: " + error.message, "err");
-      await validateListEdit();
+      const errMsg = "ошибка: " + error.message;
+      setListStatus(errMsg);
+      log("Список " + savedName + ": " + error.message, "err");
+      await validateListEdit(true);
     } finally {
       listBusy = false;
+      if (restart) {
+        busy = false;
+        applyButtons(lastState);
+      }
     }
   }
 
@@ -2539,8 +2596,8 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: raw, content: "" }),
       });
-      await loadLists();
-      await openListEdit(data.name);
+      await loadLists(true);
+      await openListEdit(data.name, true);
     } catch (error) {
       setListStatus("ошибка: " + error.message);
     } finally {
@@ -2563,7 +2620,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, new_name: raw }),
       });
-      await loadLists();
+      await loadLists(true);
       setListToolbarStatus("скопировано: " + data.name);
     } catch (error) {
       setListStatus("ошибка: " + error.message);
@@ -2584,12 +2641,13 @@
     ) {
       return;
     }
+    if (listBusy) return;
     listBusy = true;
     try {
       await api("/api/lists/" + encodeURIComponent(name), {
         method: "DELETE",
       });
-      await loadLists();
+      await loadLists(true);
       setListToolbarStatus("в корзину: " + name);
     } catch (error) {
       setListStatus("ошибка: " + error.message);
@@ -2601,7 +2659,19 @@
   $("btn-open-lists").addEventListener("click", openListModal);
   $("btn-list-close").addEventListener("click", closeListModal);
   $("btn-list-close-foot").addEventListener("click", closeListModal);
-  $("btn-list-reload").addEventListener("click", loadLists);
+  $("btn-list-reload").addEventListener("click", async () => {
+    if (listBusy) return;
+    if (
+      listEditDirty() &&
+      !(await confirmDialog("Обновить список без сохранения изменений?", {
+        title: "Несохранённые изменения",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    await loadLists();
+  });
   $("btn-list-create").addEventListener("click", createList);
   $("list-search").addEventListener("input", (event) => {
     listFilter = event.target.value;
@@ -2609,14 +2679,6 @@
   });
   $("list-view").addEventListener("click", (event) => {
     if (event.target === $("list-view")) closeListModal();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("list-view").classList.contains("hidden")
-    ) {
-      closeListModal();
-    }
   });
 
   // --- бэкапы ----------------------------------------------------------
@@ -2838,8 +2900,9 @@
     }
   }
 
-  async function loadBackups() {
-    backupBusy = true;
+  async function loadBackups(nested = false) {
+    if (!nested && backupBusy) return;
+    if (!nested) backupBusy = true;
     try {
       backupData = await api("/api/backups");
       updateBackupHeader();
@@ -2850,7 +2913,7 @@
       $("backup-body").textContent = "ошибка: " + error.message;
       setBackupStatus("ошибка: " + error.message);
     } finally {
-      backupBusy = false;
+      if (!nested) backupBusy = false;
     }
   }
 
@@ -2871,7 +2934,7 @@
     setBackupStatus("создание бэкапа…");
     try {
       const data = await api("/api/backups/config", { method: "POST" });
-      await loadBackups();
+      await loadBackups(true);
       setBackupStatus("создан бэкап: " + data.name);
     } catch (error) {
       setBackupStatus("ошибка: " + error.message);
@@ -2881,7 +2944,7 @@
   }
 
   async function restoreConfig(name, archive) {
-    if (backupBusy) return;
+    if (backupBusy || busy) return;
     if (
       !(await confirmDialog(
         "Восстановить " +
@@ -2894,7 +2957,11 @@
     ) {
       return;
     }
+    if (backupBusy || busy) return;
     backupBusy = true;
+    refreshSeq++;
+    busy = true;
+    applyButtons(lastState);
     setBackupStatus("восстановление конфига…");
     try {
       const url = archive
@@ -2906,8 +2973,9 @@
         body: JSON.stringify({ name, restart: true }),
       });
       if (data.status) renderStatus(data.status);
-      await loadBackups();
+      await loadBackups(true);
       if (configLoaded) await loadConfig();
+      if (schemaData) await loadSchema(true);
       setBackupStatus(
         data.restart_error
           ? "восстановлено, но перезапуск: " + data.restart_error
@@ -2919,6 +2987,8 @@
       log("Восстановление конфига: " + error.message, "err");
     } finally {
       backupBusy = false;
+      busy = false;
+      applyButtons(lastState);
     }
   }
 
@@ -2931,6 +3001,7 @@
     ) {
       return;
     }
+    if (backupBusy) return;
     backupBusy = true;
     try {
       const data = await api("/api/backups/preset/restore", {
@@ -2938,7 +3009,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename }),
       });
-      await loadBackups();
+      await loadBackups(true);
       setBackupStatus("пресет восстановлен: " + data.restored);
     } catch (error) {
       setBackupStatus("ошибка: " + error.message);
@@ -2956,6 +3027,7 @@
     ) {
       return;
     }
+    if (backupBusy) return;
     backupBusy = true;
     try {
       const data = await api("/api/backups/list/restore", {
@@ -2963,7 +3035,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind, filename }),
       });
-      await loadBackups();
+      await loadBackups(true);
       setBackupStatus("список восстановлен: " + data.restored);
     } catch (error) {
       setBackupStatus("ошибка: " + error.message);
@@ -2978,7 +3050,7 @@
     setBackupStatus("создание архива…");
     try {
       const data = await api("/api/backups/data", { method: "POST" });
-      await loadBackups();
+      await loadBackups(true);
       setBackupStatus("создан архив: " + data.data);
     } catch (error) {
       setBackupStatus("ошибка: " + error.message);
@@ -2988,7 +3060,7 @@
   }
 
   async function restoreDataArchive(filename) {
-    if (backupBusy) return;
+    if (backupBusy || busy) return;
     if (
       !(await confirmDialog(
         "Восстановить данные из " +
@@ -3008,7 +3080,11 @@
       setBackupStatus("восстановление отменено");
       return;
     }
+    if (backupBusy || busy) return;
     backupBusy = true;
+    refreshSeq++;
+    busy = true;
+    applyButtons(lastState);
     setBackupStatus("восстановление данных…");
     try {
       const data = await api("/api/backups/data/restore", {
@@ -3017,7 +3093,7 @@
         body: JSON.stringify({ filename, confirm: "RESTORE" }),
       });
       if (data.status) renderStatus(data.status);
-      await loadBackups();
+      await loadBackups(true);
       setBackupStatus(
         "данные восстановлены; safety: " +
           ((data.safety && data.safety.data) || "—")
@@ -3028,23 +3104,17 @@
       log("Восстановление данных: " + error.message, "err");
     } finally {
       backupBusy = false;
+      busy = false;
+      applyButtons(lastState);
     }
   }
 
   $("btn-open-backups").addEventListener("click", openBackupModal);
   $("btn-backup-close").addEventListener("click", closeBackupModal);
   $("btn-backup-close-foot").addEventListener("click", closeBackupModal);
-  $("btn-backup-reload").addEventListener("click", loadBackups);
+  $("btn-backup-reload").addEventListener("click", () => loadBackups());
   $("backup-view").addEventListener("click", (event) => {
     if (event.target === $("backup-view")) closeBackupModal();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("backup-view").classList.contains("hidden")
-    ) {
-      closeBackupModal();
-    }
   });
 
   // --- версия и обновление ---------------------------------------------
@@ -3307,12 +3377,26 @@
     if (event.target === $("password-overlay")) closePasswordModal();
   });
   document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("password-overlay").classList.contains("hidden")
-    ) {
-      event.stopImmediatePropagation();
+    if (event.key !== "Escape") return;
+    if (!$("dialog-overlay").classList.contains("hidden")) {
+      resolveDialog(false);
+      return;
+    }
+    if (!$("password-overlay").classList.contains("hidden")) {
       closePasswordModal();
+      return;
+    }
+    if (activeTab() !== "config") return;
+    if (!$("schema-view").classList.contains("hidden")) {
+      closeSchemaModal();
+    } else if (!$("strategy-view").classList.contains("hidden")) {
+      closeStrategyModal();
+    } else if (!$("preset-view").classList.contains("hidden")) {
+      closePresetModal();
+    } else if (!$("list-view").classList.contains("hidden")) {
+      closeListModal();
+    } else if (!$("backup-view").classList.contains("hidden")) {
+      closeBackupModal();
     }
   });
 

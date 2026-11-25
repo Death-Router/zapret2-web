@@ -94,3 +94,10 @@ def test_github_preset_sync_ui_present():
     assert 'id="preset-source"' in html
     assert 'id="btn-preset-sync"' in html
     assert "async function syncPresetSource(" in script
+
+
+def test_favicon_exists_and_is_linked():
+    assert (STATIC / "favicon.svg").is_file()
+    html = INDEX.read_text(encoding="utf-8")
+    assert 'rel="icon"' in html
+    assert 'href="/static/favicon.svg"' in html

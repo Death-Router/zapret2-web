@@ -1092,8 +1092,53 @@ def _extract_source_files(data: bytes, source: dict[str, str]) -> dict[str, byte
     return files
 
 
+def _rewrite_against_existing(
+    text: str, assets: dict[tuple[str, str], bytes]
+) -> str | None:
+    """Пересобрать пресет так же, как импорт, но без записи на диск.
+
+    Возвращает ожидаемый текст пресета или None, если ассетов не хватает и
+    сравнение невозможно.
+    """
+    rewritten = text
+    cache: dict[str, bytes | None] = {}
+    for ref in asset_refs(text):
+        kind, rel, raw = ref["kind"], ref["rel"], ref["raw"]
+        if kind == "windivert":
+            continue
+        target = DATA_ROOT / kind / rel
+        source_data = _find_asset(assets, kind, rel)
+
+        if source_data is None:
+            if not target.exists() and not ref.get("optional"):
+                return None
+            final = target
+        elif not target.exists():
+            final = target
+        else:
+            key = str(target)
+            if key not in cache:
+                try:
+                    cache[key] = target.read_bytes()
+                except OSError:
+                    cache[key] = None
+            existing = cache[key]
+            if existing is not None and _sha256(existing) == _sha256(source_data):
+                final = target
+            else:
+                final = DATA_ROOT / kind / "_presets" / _sha256(source_data)[:16] / rel
+
+        final_text = str(final)
+        if raw != final_text:
+            rewritten = _replace_ref(rewritten, raw, final_text)
+    return rewritten
+
+
 def check_remote_presets(source_id: str) -> dict:
-    """Скачать источник и сравнить его пресеты с уже установленными (без записи)."""
+    """Скачать источник и сравнить его пресеты с установленными.
+
+    Пресеты не изменяются; в meta лишь кэшируется хеш исходника, если его не было.
+    """
     source = REMOTE_SOURCES.get((source_id or "").strip())
     if source is None:
         raise PresetError(f"Неизвестный источник пресетов: {source_id!r}")
@@ -1117,10 +1162,35 @@ def check_remote_presets(source_id: str) -> dict:
             new += 1
             continue
         digest = _sha256(text.encode("utf-8"))
-        expected = str(_read_meta(name).get("source_sha256") or "")
-        if not expected:
+        meta = _read_meta(name)
+        expected = str(meta.get("source_sha256") or "")
+        if expected:
+            if expected == digest:
+                unchanged += 1
+            else:
+                changed += 1
+            continue
+
+        candidate = _rewrite_against_existing(text, assets)
+        if candidate is None:
             unknown += 1
-        elif expected == digest:
+            continue
+        try:
+            same_as_source = path.read_text(encoding="utf-8") == candidate
+        except OSError:
+            same_as_source = False
+        if same_as_source:
+            # Хеш исходника отсутствовал (импорт старой версией): кэшируем его,
+            # не меняя сам пресет, чтобы следующие проверки были быстрыми.
+            meta.update(
+                {
+                    "name": name,
+                    "source": rel,
+                    "source_sha256": digest,
+                    "imported_at": meta.get("imported_at") or _now(),
+                }
+            )
+            _write_meta(name, meta)
             unchanged += 1
         else:
             changed += 1

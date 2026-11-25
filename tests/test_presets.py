@@ -255,6 +255,28 @@ def test_check_remote_presets_rejects_unknown_source():
         presets.check_remote_presets("no-such-source")
 
 
+def test_check_backfills_missing_source_hash_without_changing_preset(monkeypatch):
+    source = "zapret2-youtube-discord"
+    text = b"--name=legacy1\n"
+    files = {"presets/chk-legacy.txt": text}
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
+    )
+    presets.sync_remote_presets(source, overwrite=False)
+
+    # Имитируем импорт старой версией: мета есть, хеша исходника нет.
+    meta = presets._read_meta("chk-legacy")
+    meta.pop("source_sha256", None)
+    presets._write_meta("chk-legacy", meta)
+    before = presets.preset_path("chk-legacy").read_text(encoding="utf-8")
+
+    result = presets.check_remote_presets(source)
+    assert result["unchanged"] == 1
+    assert result["unknown"] == 0
+    assert presets.preset_path("chk-legacy").read_text(encoding="utf-8") == before
+    assert presets._read_meta("chk-legacy").get("source_sha256")
+
+
 def test_import_rejects_asset_path_traversal():
     escaped = presets.DATA_ROOT.parent / "escaped-pwn.lua"
     escaped.unlink(missing_ok=True)

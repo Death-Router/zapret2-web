@@ -1,8 +1,7 @@
 # Local patches
 
-This directory is a vendored copy of
-`Death-Router/ppe-tracker` → `zapret-preset-import`.
-The following local fixes are applied on top of the upstream snapshot
+`tools/zapret-preset-import` is the built-in winws2 → nfqws2 converter.
+The following fixes are applied on top of its initial snapshot
 (2026-11-22). They are intentionally small and covered by
 `scripts/test-preset-converter.sh`.
 

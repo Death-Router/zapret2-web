@@ -60,6 +60,7 @@ from app.presets import (
     MAX_ZIP_BYTES,
     PresetError,
     PresetNotFound,
+    check_remote_presets,
     convert_preset,
     copy_preset,
     delete_preset,
@@ -182,6 +183,10 @@ class PresetApplyPayload(BaseModel):
 class PresetSyncPayload(BaseModel):
     source: str
     overwrite: bool = False
+
+
+class PresetCheckPayload(BaseModel):
+    source: str
 
 
 class ListContentPayload(BaseModel):
@@ -930,6 +935,14 @@ def presets_list() -> dict:
 @app.get("/api/presets/sources")
 def presets_sources() -> dict:
     return {"sources": list_remote_sources()}
+
+
+@app.post("/api/presets/check")
+async def preset_check(payload: PresetCheckPayload) -> dict:
+    try:
+        return await run_in_threadpool(check_remote_presets, payload.source)
+    except PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/presets/sync")

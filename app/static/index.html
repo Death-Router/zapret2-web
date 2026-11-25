@@ -176,6 +176,7 @@
       <span class="overwrite-hint" id="preset-overwrite-hint" aria-live="polite"></span>
       <label class="field">GitHub
         <select id="preset-source">
+          <option value="all" selected>Проверить все источники</option>
           <option value="zapretgui">Zapret2 GUI (140 пресетов)</option>
           <option value="magisk-zapret2">Magisk Zapret2 (98 + lua/bin/lists)</option>
           <option value="zui">ZUI (82 + lua/bin/lists)</option>
@@ -298,6 +299,20 @@
       <button type="submit" class="btn apply" id="pw-submit">Сохранить</button>
     </div>
   </form>
+</div>
+
+<div class="overlay hidden" id="progress-overlay" role="dialog" aria-modal="true" aria-labelledby="progress-title">
+  <div class="dialog-card progress-card">
+    <h2 class="dialog-title" id="progress-title">Проверка источников</h2>
+    <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="progress-title">
+      <div class="progress-bar" id="progress-bar"></div>
+    </div>
+    <div class="progress-meta" id="progress-meta">подготовка…</div>
+    <div class="progress-steps" id="progress-steps" aria-live="polite"></div>
+    <div class="dialog-actions">
+      <button class="btn" id="progress-close" disabled>Закрыть</button>
+    </div>
+  </div>
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>

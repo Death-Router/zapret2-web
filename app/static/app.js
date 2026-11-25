@@ -1848,12 +1848,16 @@
         const select = $("preset-source");
         const prev = select.value;
         select.innerHTML = "";
+        makeOption(select, "all", "Проверить все источники");
         for (const src of data.sources) {
           makeOption(select, src.id, src.name);
         }
-        if (prev && data.sources.some((s) => s.id === prev)) {
+        if (prev && (prev === "all" || data.sources.some((s) => s.id === prev))) {
           select.value = prev;
+        } else {
+          select.value = "all";
         }
+        updatePresetSourceHint();
       }
       presetView = "list";
       presetPreview = null;
@@ -2124,6 +2128,152 @@
     }
   }
 
+  // --- прогресс длительных операций ---------------------------------
+
+  let progressRunning = false;
+
+  function openProgressDialog(title) {
+    $("progress-title").textContent = title;
+    $("progress-bar").style.width = "0%";
+    $("progress-bar").classList.remove("indeterminate");
+    $("progress-track").setAttribute("aria-valuenow", "0");
+    $("progress-meta").textContent = "подготовка…";
+    $("progress-steps").innerHTML = "";
+    $("progress-close").disabled = true;
+    progressRunning = true;
+    $("progress-overlay").classList.remove("hidden");
+  }
+
+  function setProgress(percent, label) {
+    const bar = $("progress-bar");
+    const track = $("progress-track");
+    if (percent === null || percent === undefined) {
+      bar.classList.add("indeterminate");
+      bar.style.width = "35%";
+      track.removeAttribute("aria-valuenow");
+    } else {
+      const value = Math.max(0, Math.min(100, Math.round(percent)));
+      bar.classList.remove("indeterminate");
+      bar.style.width = value + "%";
+      track.setAttribute("aria-valuenow", String(value));
+    }
+    if (label) $("progress-meta").textContent = label;
+  }
+
+  function progressLog(message, kind = "info") {
+    const box = $("progress-steps");
+    const empty = box.querySelector(".empty");
+    if (empty) empty.remove();
+    const line = document.createElement("div");
+    line.className = "step " + kind;
+    const time = document.createElement("span");
+    time.className = "t";
+    time.textContent = new Date().toLocaleTimeString("ru-RU");
+    const msg = document.createElement("span");
+    msg.className = "m";
+    msg.textContent = message;
+    line.append(time, msg);
+    box.append(line);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function finishProgressDialog() {
+    progressRunning = false;
+    $("progress-close").disabled = false;
+  }
+
+  function closeProgressDialog() {
+    if (progressRunning) return;
+    $("progress-overlay").classList.add("hidden");
+  }
+
+  $("progress-close").addEventListener("click", closeProgressDialog);
+  $("progress-overlay").addEventListener("click", (event) => {
+    if (event.target === $("progress-overlay")) closeProgressDialog();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !$("progress-overlay").classList.contains("hidden")
+    ) {
+      event.stopImmediatePropagation();
+      closeProgressDialog();
+    }
+  });
+
+  function updatePresetSourceHint() {
+    const select = $("preset-source");
+    const button = $("btn-preset-sync");
+    if (!select || !button) return;
+    const all = select.value === "all";
+    button.textContent = all ? "⟳ Проверить все" : "⟳ С GitHub";
+    button.title = all
+      ? "Скачать и сравнить все источники, ничего не импортируя"
+      : "Скачать и импортировать пресеты из выбранного источника";
+  }
+
+  async function checkAllPresetSources() {
+    if (presetBusy) return;
+    const sources = presetData.sources || [];
+    if (!sources.length) {
+      showToast("Список источников пуст", "err");
+      return;
+    }
+
+    presetBusy = true;
+    $("btn-preset-sync").disabled = true;
+    openProgressDialog("Проверка источников");
+    progressLog(`Источников к проверке: ${sources.length}`);
+    let totalNew = 0;
+    let totalChanged = 0;
+    let problems = 0;
+
+    try {
+      for (let index = 0; index < sources.length; index += 1) {
+        const source = sources[index];
+        const prefix = `${index + 1}/${sources.length}`;
+        setProgress(
+          (index / sources.length) * 100,
+          `проверка ${prefix}: ${source.repo}`
+        );
+        progressLog(`${prefix} ${source.repo}: скачивание и сравнение…`, "run");
+        try {
+          const data = await api("/api/presets/check", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ source: source.id }),
+          });
+          totalNew += data.new;
+          totalChanged += data.changed;
+          problems += data.errors;
+          const unknownNote = data.unknown
+            ? `, без хеша ${data.unknown} (импортированы ранее, будут обновлены при перезаписи)`
+            : "";
+          progressLog(
+            `${prefix} ${source.repo}: пресетов ${data.presets}, новых ${data.new}, ` +
+              `изменённых ${data.changed}, без изменений ${data.unchanged}` +
+              unknownNote +
+              (data.errors ? `, ошибок ${data.errors}` : ""),
+            data.errors ? "pending" : "ok"
+          );
+        } catch (error) {
+          problems += 1;
+          progressLog(`${prefix} ${source.repo}: ошибка — ${error.message}`, "err");
+        }
+      }
+      setProgress(100, "проверка завершена");
+      progressLog(
+        `Итог: новых ${totalNew}, изменённых ${totalChanged}, проблем ${problems}. ` +
+          "Выберите источник в списке и нажмите «С GitHub», чтобы импортировать.",
+        totalNew || totalChanged ? "ok" : "info"
+      );
+    } finally {
+      presetBusy = false;
+      $("btn-preset-sync").disabled = false;
+      finishProgressDialog();
+    }
+  }
+
   async function syncPresetSource() {
     if (presetBusy) return;
     const select = $("preset-source");
@@ -2152,7 +2302,9 @@
 
     presetBusy = true;
     $("btn-preset-sync").disabled = true;
-    setPresetToolbarStatus("скачивание и проверка " + meta.repo + "…");
+    openProgressDialog("Синхронизация с GitHub");
+    setProgress(null, `скачивание и импорт: ${meta.repo}`);
+    progressLog(`${meta.repo}: скачивание архива и проверка пресетов…`, "run");
     setPresetStatus("синхронизация…");
     try {
       const data = await api("/api/presets/sync", {
@@ -2161,15 +2313,22 @@
         body: JSON.stringify({ source: sourceId, overwrite }),
       });
       await loadPresets(true);
-      applyPresetImportResult(data, "GitHub (" + meta.repo + ")");
+      applyPresetImportResult(data, `GitHub (${meta.repo})`);
+      setProgress(100, "импорт завершён");
+      progressLog(
+        `${meta.repo}: импортировано ${data.imported.length}, пропущено ` +
+          `${data.skipped.length}, ошибок ${data.errors.length}`,
+        data.errors.length ? "pending" : "ok"
+      );
     } catch (error) {
-      setPresetToolbarStatus("ошибка: " + error.message);
       setPresetStatus("ошибка: " + error.message);
+      progressLog(`${meta.repo}: ошибка — ${error.message}`, "err");
       showToast("Ошибка синхронизации: " + error.message, "err");
       log("Синхронизация пресетов: " + error.message, "err");
     } finally {
       presetBusy = false;
       $("btn-preset-sync").disabled = false;
+      finishProgressDialog();
     }
   }
 
@@ -2202,7 +2361,12 @@
     }
     await loadPresets();
   });
-  $("btn-preset-sync").addEventListener("click", syncPresetSource);
+  $("preset-source").addEventListener("change", updatePresetSourceHint);
+  updatePresetSourceHint();
+  $("btn-preset-sync").addEventListener("click", () => {
+    if ($("preset-source").value === "all") checkAllPresetSources();
+    else syncPresetSource();
+  });
   $("btn-preset-import").addEventListener("click", async () => {
     if (
       !(await confirmDialog(

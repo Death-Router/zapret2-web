@@ -124,6 +124,13 @@ def test_preset_remote_sources_and_sync_endpoints(client, monkeypatch):
     )
     assert bad.status_code == 400
 
+    bad_check = client.post(
+        "/api/presets/check",
+        json={"source": "no-such-source"},
+        headers=auth_header(),
+    )
+    assert bad_check.status_code == 400
+
 
 def test_password_change_validates_and_updates_auth(client):
     original = main.AUTH

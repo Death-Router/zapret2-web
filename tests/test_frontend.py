@@ -105,6 +105,26 @@ def test_overwrite_hint_explains_import_mode():
     assert "существующие пресеты пропускаются" in script
 
 
+def test_check_all_sources_option_and_progress_modal():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP_JS.read_text(encoding="utf-8")
+    assert '<option value="all" selected>Проверить все источники</option>' in html
+    for element in (
+        'id="progress-overlay"',
+        'id="progress-bar"',
+        'id="progress-steps"',
+        'id="progress-close"',
+    ):
+        assert element in html
+    for function in (
+        "function openProgressDialog(",
+        "function setProgress(",
+        "function progressLog(",
+        "async function checkAllPresetSources(",
+    ):
+        assert function in script
+
+
 def test_favicon_exists_and_is_linked():
     assert (STATIC / "favicon.svg").is_file()
     html = INDEX.read_text(encoding="utf-8")

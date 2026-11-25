@@ -1,3 +1,7 @@
+import io
+import urllib.error
+import zipfile
+
 import pytest
 
 from app import presets
@@ -184,8 +188,6 @@ def test_legacy_files_prefix_maps_to_lists_and_bin():
 
 
 def test_download_remote_zip_retries_on_transient_dns_error(monkeypatch):
-    import io
-    import urllib.error
 
     attempts = []
 
@@ -207,6 +209,50 @@ def test_download_remote_zip_retries_on_transient_dns_error(monkeypatch):
     data = presets._download_remote_zip("https://example.test/archive.zip")
     assert data == b"PK-zip-bytes"
     assert len(attempts) == 3
+
+
+def _repo_zip(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, payload in entries.items():
+            archive.writestr(f"repo-main/{name}", payload)
+    return buffer.getvalue()
+
+
+def test_check_remote_presets_reports_new_changed_unchanged(monkeypatch):
+    source = "zapret2-youtube-discord"
+    original_a = b"--name=a1\n"
+    files = {
+        "presets/chk-a.txt": original_a,
+        "presets/chk-b.txt": b"--name=b1\n",
+    }
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
+    )
+    imported = presets.sync_remote_presets(source, overwrite=False)
+    assert len(imported["imported"]) == 2
+
+    same = presets.check_remote_presets(source)
+    assert same["new"] == 0
+    assert same["changed"] == 0
+    assert same["unchanged"] == 2
+    assert same["unknown"] == 0
+    assert same["errors"] == 0
+
+    files["presets/chk-a.txt"] = b"--name=a2\n"
+    files["presets/chk-c.txt"] = b"--name=c1\n"
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
+    )
+    fresh = presets.check_remote_presets(source)
+    assert fresh["new"] == 1
+    assert fresh["changed"] == 1
+    assert fresh["unchanged"] == 1
+
+
+def test_check_remote_presets_rejects_unknown_source():
+    with pytest.raises(PresetError, match="Неизвестный источник"):
+        presets.check_remote_presets("no-such-source")
 
 
 def test_import_rejects_asset_path_traversal():

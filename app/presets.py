@@ -862,12 +862,27 @@ def _import_one(
                 "name": name,
                 "source": source,
                 "imported_at": _now(),
+                "source_sha256": _sha256(text.encode("utf-8")),
                 "assets_used": sorted(used),
                 "assets_written": sorted(written),
                 "missing": [],
                 "strategies": _count_strategies(rewritten),
             },
         )
+    else:
+        # Пресет не изменился, но хеш исходника мог отсутствовать (старый импорт).
+        meta = _read_meta(name)
+        if not meta.get("source_sha256"):
+            meta.update(
+                {
+                    "name": name,
+                    "source": source,
+                    "source_sha256": _sha256(text.encode("utf-8")),
+                    "imported_at": meta.get("imported_at") or _now(),
+                    "strategies": _count_strategies(rewritten),
+                }
+            )
+            _write_meta(name, meta)
     return {
         "name": name,
         "assets_used": sorted(used),
@@ -1075,6 +1090,53 @@ def _extract_source_files(data: bytes, source: dict[str, str]) -> dict[str, byte
             files[mapped] = payload
 
     return files
+
+
+def check_remote_presets(source_id: str) -> dict:
+    """Скачать источник и сравнить его пресеты с уже установленными (без записи)."""
+    source = REMOTE_SOURCES.get((source_id or "").strip())
+    if source is None:
+        raise PresetError(f"Неизвестный источник пресетов: {source_id!r}")
+    raw_zip = _download_remote_zip(source["url"])
+    files = _extract_source_files(raw_zip, source)
+    presets, assets = _classify_files(files)
+
+    new = changed = unchanged = unknown = errors = 0
+    names: set[str] = set()
+    for rel, text in sorted(presets.items(), key=lambda item: item[0].lower()):
+        base = PurePosixPath(rel).stem.strip() or "preset"
+        try:
+            name = _unique_name(_safe_name(base), names)
+        except PresetError:
+            errors += 1
+            continue
+        names.add(name)
+
+        path = PRESETS_DIR / f"{name}.txt"
+        if not path.exists():
+            new += 1
+            continue
+        digest = _sha256(text.encode("utf-8"))
+        expected = str(_read_meta(name).get("source_sha256") or "")
+        if not expected:
+            unknown += 1
+        elif expected == digest:
+            unchanged += 1
+        else:
+            changed += 1
+
+    return {
+        "source": source["id"],
+        "repo": source["repo"],
+        "html_url": source["html_url"],
+        "presets": len(presets),
+        "assets": len(assets),
+        "new": new,
+        "changed": changed,
+        "unchanged": unchanged,
+        "unknown": unknown,
+        "errors": errors,
+    }
 
 
 def sync_remote_presets(

@@ -802,6 +802,58 @@
   }
   .pw-error.hidden { display: none; }
 
+  /* --- прогресс длительных операций ---------------------------------------- */
+  .progress-card { max-width: 620px; }
+  .progress-track {
+    height: 9px;
+    margin-top: 14px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel-2);
+    overflow: hidden;
+  }
+  .progress-bar {
+    width: 0%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #f0883e, #ffc078);
+    transition: width .25s ease;
+  }
+  .progress-bar.indeterminate {
+    width: 35%;
+    animation: progress-slide 1.2s ease-in-out infinite;
+  }
+  @keyframes progress-slide {
+    0% { margin-left: -35%; }
+    100% { margin-left: 100%; }
+  }
+  .progress-meta {
+    margin-top: 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .progress-steps {
+    margin-top: 12px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel-2);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .progress-steps .step { display: flex; gap: 9px; padding: 2px 0; }
+  .progress-steps .step .t { flex: none; color: var(--muted); }
+  .progress-steps .step .m { overflow-wrap: anywhere; }
+  .progress-steps .step.ok .m { color: var(--green); }
+  .progress-steps .step.err .m { color: var(--red); }
+  .progress-steps .step.pending .m { color: var(--amber); }
+  .progress-steps .step.run .m { color: var(--blue); }
+  .progress-steps .empty { color: var(--muted); }
+
   /* --- тосты --------------------------------------------------------------- */
   .toasts {
     position: fixed;

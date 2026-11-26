@@ -43,8 +43,8 @@ def test_restore_preset_from_trash_does_not_double_txt_suffix(tmp_path, monkeypa
     assert listing["preset_trash"][0]["target"] == "my-preset"
 
     result = backups.restore_preset(trash_file.name)
-    assert result == {"restored": "my-preset"}
-    assert (presets_dir / "my-preset.txt").is_file()
+    assert result == {"restored": "local/my-preset"}
+    assert (presets_dir / "local" / "my-preset.txt").is_file()
     assert not (presets_dir / "my-preset.txt.txt").exists()
 
     with pytest.raises(backups.BackupError, match="уже существует"):

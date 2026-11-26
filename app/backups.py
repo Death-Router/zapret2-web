@@ -31,7 +31,9 @@ BACKUP_ROOT = Path(
 )
 
 _TS = r"\d{8}-\d{6}"
-_PRESET_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+)\.txt$")
+_PRESET_TRASH_RE = re.compile(
+    rf"^({_TS})(?:-\d+)?-(?:([a-z0-9][a-z0-9-]{{0,40}})@)?(.+)\.txt$"
+)
 _LIST_BACKUP_RE = re.compile(rf"^(.+?\.txt)\.({_TS}(?:-\d+)?)$")
 _LIST_TRASH_RE = re.compile(rf"^({_TS})(?:-\d+)?-(.+\.txt)$")
 _CONFIG_BAK_RE = re.compile(r"^config\.bak\..+")
@@ -90,9 +92,19 @@ def list_backups() -> dict:
             match = _PRESET_TRASH_RE.match(path.name)
             if not match:
                 continue
+            target_set = match.group(2) or ""
+            target_name = match.group(3)
             try:
                 preset_trash.append(
-                    _entry(path, target=match.group(2))
+                    _entry(
+                        path,
+                        target=(
+                            f"{target_set}/{target_name}"
+                            if target_set
+                            else target_name
+                        ),
+                        set=target_set or None,
+                    )
                 )
             except OSError:
                 continue
@@ -191,15 +203,16 @@ def restore_preset(filename: str) -> dict:
     match = _PRESET_TRASH_RE.match(path.name)
     if not match:
         raise BackupError(f"Некорректное имя файла корзины: {filename!r}")
-    target = match.group(2)
-    if preset_path(target).exists():
+    target_set = match.group(2) or "local"
+    target = match.group(3)
+    if preset_path(target, target_set).exists():
         raise BackupError(f"Пресет уже существует: {target}")
     try:
         content = path.read_text(encoding="utf-8")
-        save_preset(target, content)
+        save_preset(target, content, target_set)
     except (OSError, UnicodeDecodeError, PresetError) as exc:
         raise BackupError(str(exc)) from exc
-    return {"restored": target}
+    return {"restored": f"{target_set}/{target}"}
 
 
 def restore_list(kind: str, filename: str) -> dict:

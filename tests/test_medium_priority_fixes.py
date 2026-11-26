@@ -251,7 +251,7 @@ def test_csrf_body_limit_and_auth_rate_limit_and_active_preset_clear(
 
         # 3) PUT /api/config сбрасывает active_preset
         presets.set_active("my-active")
-        assert presets.get_active() == "my-active"
+        assert presets.get_active() == "local/my-active"
         r4 = client.put(
             "/api/config",
             json={"content": 'NFQWS2_OPT="--filter-tcp=80"\n'},

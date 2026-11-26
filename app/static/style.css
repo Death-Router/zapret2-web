@@ -545,6 +545,41 @@
     border-color: var(--blue);
   }
   .strategy-toolbar .hint { margin-left: auto; }
+  .preset-tabs {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 8px 20px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(255, 255, 255, .01);
+  }
+  .preset-tabs.hidden { display: none; }
+  .preset-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color .15s, color .15s, background .15s;
+  }
+  .preset-tab:hover { border-color: #2b3b4d; color: var(--text); }
+  .preset-tab.active {
+    border-color: var(--blue);
+    color: var(--text);
+    background: rgba(74, 144, 226, .12);
+  }
+  .preset-tab .count {
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .preset-tab.active .count { color: var(--text); }
   .overwrite-hint {
     display: inline-flex;
     align-items: center;
@@ -633,6 +668,11 @@
     background: rgba(63,185,80,.1);
     border-color: rgba(63,185,80,.3);
     color: #7ee787;
+  }
+  .pill.blue {
+    background: rgba(74,144,226,.12);
+    border-color: rgba(74,144,226,.35);
+    color: #9ecbff;
   }
   .pill.amber {
     background: rgba(210,153,34,.1);

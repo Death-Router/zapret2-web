@@ -14,7 +14,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -69,6 +77,8 @@ from app.presets import (
     import_zip,
     list_presets,
     list_remote_sources,
+    list_sets,
+    normalize_set,
     read_preset,
     save_preset,
     sync_remote_presets,
@@ -166,11 +176,13 @@ class UpdatePayload(BaseModel):
 
 class PresetNamePayload(BaseModel):
     name: str
+    set: str = "local"
 
 
 class PresetCopyPayload(BaseModel):
     name: str
     new_name: str
+    set: str = "local"
 
 
 class PresetContentPayload(BaseModel):
@@ -179,13 +191,13 @@ class PresetContentPayload(BaseModel):
 
 class PresetApplyPayload(BaseModel):
     name: str
+    set: str = "local"
     restart: bool = False
 
 
 class PresetSyncPayload(BaseModel):
     source: str
     overwrite: bool = False
-    allow_source_switch: bool = False
 
 
 class PresetCheckPayload(BaseModel):
@@ -875,9 +887,9 @@ async def preset_convert(file: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _preview_preset(name: str) -> dict:
+def _preview_preset(name: str, set_id: str = "local") -> dict:
     try:
-        info = read_preset(name)
+        info = read_preset(name, set_id)
     except PresetNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PresetError as exc:
@@ -926,9 +938,10 @@ def _preview_preset(name: str) -> dict:
 
 
 @app.get("/api/presets")
-def presets_list() -> dict:
+def presets_list(set_id: str = Query("", alias="set")) -> dict:
     return {
-        "presets": list_presets(),
+        "presets": list_presets(normalize_set(set_id) if set_id else None),
+        "sets": list_sets(),
         "active": get_active_preset(),
         "data_root": str(DATA_ROOT),
         "sources": list_remote_sources(),
@@ -1005,7 +1018,7 @@ def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
 async def preset_import_stream(
     file: UploadFile = File(...),
     overwrite: bool = Form(False),
-    allow_source_switch: bool = Form(False),
+    set_id: str = Form("local", alias="set"),
 ) -> StreamingResponse:
     """Импорт ZIP с потоковой отдачей подзадач (NDJSON)."""
     try:
@@ -1020,7 +1033,7 @@ async def preset_import_stream(
             overwrite,
             _validate_import_preset,
             progress=emit,
-            allow_source_switch=allow_source_switch,
+            set_id=set_id,
         )
     )
 
@@ -1034,7 +1047,6 @@ def preset_sync_stream(payload: PresetSyncPayload) -> StreamingResponse:
             payload.overwrite,
             _validate_import_preset,
             progress=emit,
-            allow_source_switch=payload.allow_source_switch,
         )
     )
 
@@ -1047,16 +1059,15 @@ async def preset_sync(payload: PresetSyncPayload) -> dict:
             payload.source,
             payload.overwrite,
             validator=_validate_import_preset,
-            allow_source_switch=payload.allow_source_switch,
         )
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/presets/{name}")
-def preset_read(name: str) -> dict:
+def preset_read(name: str, set_id: str = Query("local", alias="set")) -> dict:
     try:
-        return read_preset(name)
+        return read_preset(name, set_id)
     except PresetNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PresetError as exc:
@@ -1064,9 +1075,13 @@ def preset_read(name: str) -> dict:
 
 
 @app.put("/api/presets/{name}")
-def preset_save(name: str, payload: PresetContentPayload) -> dict:
+def preset_save(
+    name: str,
+    payload: PresetContentPayload,
+    set_id: str = Query("local", alias="set"),
+) -> dict:
     try:
-        return save_preset(name, payload.content)
+        return save_preset(name, payload.content, set_id)
     except PresetNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PresetError as exc:
@@ -1074,10 +1089,12 @@ def preset_save(name: str, payload: PresetContentPayload) -> dict:
 
 
 @app.delete("/api/presets/{name}")
-def preset_delete(name: str) -> dict:
+def preset_delete(
+    name: str, set_id: str = Query("local", alias="set")
+) -> dict:
     try:
-        delete_preset(name)
-        return {"ok": True, "deleted": name}
+        delete_preset(name, set_id)
+        return {"ok": True, "deleted": name, "set": set_id}
     except PresetNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PresetError as exc:
@@ -1087,7 +1104,7 @@ def preset_delete(name: str) -> dict:
 @app.post("/api/presets/copy")
 def preset_copy(payload: PresetCopyPayload) -> dict:
     try:
-        return copy_preset(payload.name, payload.new_name)
+        return copy_preset(payload.name, payload.new_name, payload.set)
     except PresetNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PresetError as exc:
@@ -1134,7 +1151,9 @@ def _validate_import_preset(name: str, content: str) -> None:
 
 @app.post("/api/presets/import")
 async def preset_import(
-    file: UploadFile = File(...), overwrite: bool = Form(False)
+    file: UploadFile = File(...),
+    overwrite: bool = Form(False),
+    set_id: str = Form("local", alias="set"),
 ) -> dict:
     try:
         data = await read_upload(file, MAX_ZIP_BYTES)
@@ -1144,7 +1163,11 @@ async def preset_import(
         ) from exc
     try:
         return await run_in_threadpool(
-            import_zip, data, overwrite, validator=_validate_import_preset
+            import_zip,
+            data,
+            overwrite,
+            validator=_validate_import_preset,
+            set_id=set_id,
         )
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1152,12 +1175,13 @@ async def preset_import(
 
 @app.post("/api/presets/preview")
 def preset_preview(payload: PresetNamePayload) -> dict:
-    return _preview_preset(payload.name)
+    return _preview_preset(payload.name, payload.set)
 
 
 @app.post("/api/presets/apply")
 def preset_apply(payload: PresetApplyPayload) -> dict:
-    preview = _preview_preset(payload.name)
+    preview = _preview_preset(payload.name, payload.set)
+    preset_id = f"{normalize_set(payload.set)}/{payload.name}"
     strategies = [
         Strategy(item["name"], item["lines"])
         for item in preview["strategies"]
@@ -1170,10 +1194,10 @@ def preset_apply(payload: PresetApplyPayload) -> dict:
         payload.restart,
         True,
         validate_lua=True,
-        active_preset=payload.name,
+        active_preset=preset_id,
     )
     return {
-        "preset": payload.name,
+        "preset": preset_id,
         "filename": preview.get("filename"),
         "report": preview.get("report"),
         **result,

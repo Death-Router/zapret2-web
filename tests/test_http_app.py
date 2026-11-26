@@ -4,7 +4,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, presets
 from app.update import UpdateError
 
 
@@ -216,13 +216,41 @@ def test_sync_stream_endpoint_streams_progress(client, monkeypatch):
     assert events[-1]["data"]["imported"][0]["name"] == "x"
 
 
+def test_presets_api_scopes_by_set(client):
+    presets.save_preset("api-set-check", "--name=x\n", "zui")
+
+    listing = client.get("/api/presets", headers=auth_header()).json()
+    ids = {item["id"] for item in listing["presets"]}
+    assert "zui/api-set-check" in ids
+    sets = {item["id"]: item for item in listing["sets"]}
+    assert sets["zui"]["count"] >= 1
+    assert sets["zui"]["title"] == "ZUI"
+
+    one = client.get(
+        "/api/presets/api-set-check?set=zui", headers=auth_header()
+    )
+    assert one.status_code == 200
+    assert one.json()["set"] == "zui"
+    assert one.json()["id"] == "zui/api-set-check"
+
+    # То же имя в другом наборе — отдельный пресет, а не тот же самый.
+    wrong = client.get("/api/presets/api-set-check", headers=auth_header())
+    assert wrong.status_code == 404
+
+    deleted = client.delete(
+        "/api/presets/api-set-check?set=zui", headers=auth_header()
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["set"] == "zui"
+
+
 def test_import_stream_endpoint_streams_progress(client, monkeypatch):
     def fake(
         data,
         overwrite=False,
         validator=None,
         progress=None,
-        allow_source_switch=False,
+        set_id="local",
     ):
         if progress:
             progress(

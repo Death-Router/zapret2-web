@@ -1605,12 +1605,14 @@
 
   // --- пресеты ---------------------------------------------------------
 
-  let presetData = { presets: [], active: null, data_root: "" };
+  let presetData = { presets: [], sets: [], active: null, data_root: "" };
   let presetView = "list";
   let presetFilter = "";
+  let presetSetFilter = null;
   let presetBusy = false;
   let presetPreview = null;
   let presetEditName = null;
+  let presetEditSet = "local";
   let presetEditOriginal = "";
 
   function setPresetStatus(text) {
@@ -1619,6 +1621,16 @@
 
   function setPresetToolbarStatus(text) {
     $("preset-toolbar-status").textContent = text;
+  }
+
+  function setOfPreset(preset) {
+    return preset.set || "local";
+  }
+
+  function setTitleOf(setId) {
+    const found = (presetData.sets || []).find((item) => item.id === setId);
+    if (found) return found.title;
+    return setId === "local" ? "Локальные" : setId;
   }
 
   function updatePresetHeader() {
@@ -1632,6 +1644,43 @@
     $("preset-count-badge").textContent = count ? "(" + count + ")" : "";
   }
 
+  function renderPresetTabs() {
+    const host = $("preset-tabs");
+    if (!host) return;
+    host.innerHTML = "";
+    const sets = (presetData.sets || []).filter((item) => item.count > 0);
+    if (!sets.length) {
+      host.classList.add("hidden");
+      return;
+    }
+    host.classList.remove("hidden");
+
+    const addTab = (id, title, count) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "preset-tab" + (presetSetFilter === id ? " active" : "");
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", presetSetFilter === id ? "true" : "false");
+      const label = document.createElement("span");
+      label.textContent = title;
+      const badge = document.createElement("span");
+      badge.className = "count";
+      badge.textContent = String(count);
+      button.append(label, badge);
+      button.addEventListener("click", () => {
+        presetSetFilter = id;
+        presetView = "list";
+        presetPreview = null;
+        presetEditName = null;
+        renderPresetModal();
+      });
+      host.append(button);
+    };
+
+    addTab(null, "Все", presetData.presets.length);
+    for (const item of sets) addTab(item.id, item.title, item.count);
+  }
+
   function presetEditDirty() {
     if (presetView !== "edit") return false;
     const textarea = $("preset-content");
@@ -1642,13 +1691,17 @@
     const body = $("preset-body");
     body.innerHTML = "";
     const query = presetFilter.trim().toLowerCase();
-    const visible = presetData.presets.filter((preset) =>
-      !query || preset.name.toLowerCase().includes(query)
+    const visible = presetData.presets.filter(
+      (preset) =>
+        (!presetSetFilter || setOfPreset(preset) === presetSetFilter) &&
+        (!query || preset.name.toLowerCase().includes(query))
     );
     if (!visible.length) {
       const empty = document.createElement("div");
       empty.className = "strategy-empty";
-      empty.textContent = "Ничего не найдено";
+      empty.textContent = query
+        ? "Ничего не найдено"
+        : "В этом наборе пока нет пресетов";
       body.append(empty);
       return;
     }
@@ -1673,22 +1726,35 @@
         span.textContent = text;
         badges.append(span);
       };
+      if (!presetSetFilter) add(setOfPreset(preset), "blue");
       add(preset.strategies + " стратегий");
       if (preset.active) add("активен", "green");
       if (preset.missing.length) add("нет " + preset.missing.length + " файлов", "red");
       else add("ассеты OK", "green");
       if (preset.mtime) add(preset.mtime.replace("T", " "));
       main.append(name, badges);
-      main.addEventListener("click", () => previewPreset(preset.name));
+      main.addEventListener("click", () =>
+        previewPreset(preset.name, setOfPreset(preset))
+      );
 
       const actions = document.createElement("div");
       actions.className = "strategy-actions";
       actions.append(
-        iconButton("▸", "Просмотр", () => previewPreset(preset.name)),
-        iconButton("✓", "Применить с перезапуском", () => applyPreset(preset.name, true)),
-        iconButton("✎", "Редактировать", () => editPreset(preset.name)),
-        iconButton("⧉", "Копировать", () => copyPreset(preset.name)),
-        iconButton("✕", "Удалить", () => deletePreset(preset.name))
+        iconButton("▸", "Просмотр", () =>
+          previewPreset(preset.name, setOfPreset(preset))
+        ),
+        iconButton("✓", "Применить с перезапуском", () =>
+          applyPreset(preset.name, true, setOfPreset(preset))
+        ),
+        iconButton("✎", "Редактировать", () =>
+          editPreset(preset.name, setOfPreset(preset))
+        ),
+        iconButton("⧉", "Копировать", () =>
+          copyPreset(preset.name, setOfPreset(preset))
+        ),
+        iconButton("✕", "Удалить", () =>
+          deletePreset(preset.name, setOfPreset(preset))
+        )
       );
 
       row.append(main, actions);
@@ -1705,14 +1771,18 @@
       renderPresetModal();
       return;
     }
-    const { name, data } = presetPreview;
+    const { name, set, data } = presetPreview;
 
     const wrap = document.createElement("div");
     wrap.className = "strategy-preview";
 
     const title = document.createElement("div");
     title.className = "strategy-name";
-    title.textContent = name + (data.filename ? " · " + data.filename : "");
+    title.textContent =
+      name +
+      " · " +
+      setTitleOf(set) +
+      (data.filename ? " · " + data.filename : "");
 
     const info = document.createElement("div");
     info.className = "param-hint";
@@ -1760,11 +1830,11 @@
     const applyRestart = document.createElement("button");
     applyRestart.className = "btn small apply";
     applyRestart.textContent = "Применить";
-    applyRestart.addEventListener("click", () => applyPreset(name, true));
+    applyRestart.addEventListener("click", () => applyPreset(name, true, set));
     const applyOnly = document.createElement("button");
     applyOnly.className = "btn small";
     applyOnly.textContent = "Без перезапуска";
-    applyOnly.addEventListener("click", () => applyPreset(name, false));
+    applyOnly.addEventListener("click", () => applyPreset(name, false, set));
     actions.append(back, applyRestart, applyOnly);
 
     wrap.append(title, info, names, details, actions);
@@ -1801,7 +1871,8 @@
     });
 
     const label = document.createElement("label");
-    label.textContent = "Файл пресета " + presetEditName + ".txt";
+    label.textContent =
+      "Файл пресета " + presetEditSet + "/" + presetEditName + ".txt";
     label.htmlFor = "preset-content";
 
     const textarea = document.createElement("textarea");
@@ -1830,6 +1901,24 @@
   function renderPresetModal() {
     $("preset-toolbar").style.display =
       presetView === "edit" ? "none" : "";
+    const tabs = $("preset-tabs");
+    if (tabs) {
+      tabs.style.display = presetView === "edit" ? "none" : "";
+    }
+    if (presetView !== "edit") renderPresetTabs();
+    const updateButton = $("btn-net-update");
+    if (updateButton) {
+      const setTitle =
+        presetSetFilter && presetSetFilter !== "local"
+          ? setTitleOf(presetSetFilter)
+          : "";
+      updateButton.textContent = setTitle
+        ? "⟳ Обновить «" + setTitle + "»"
+        : "⟳ Обновление пресетов";
+      updateButton.title = setTitle
+        ? "Обновить только набор «" + setTitle + "»"
+        : "Импорт пресетов из ZIP или с GitHub";
+    }
     if (presetView === "preview") renderPresetPreview();
     else if (presetView === "edit") renderPresetEdit();
     else renderPresetList();
@@ -1844,6 +1933,14 @@
     try {
       const data = await api("/api/presets");
       presetData = data;
+      if (
+        presetSetFilter &&
+        !(data.sets || []).some(
+          (item) => item.id === presetSetFilter && item.count > 0
+        )
+      ) {
+        presetSetFilter = null;
+      }
       if (Array.isArray(data.sources) && data.sources.length) {
         renderNetSources();
       }
@@ -1882,7 +1979,7 @@
     $("preset-view").classList.add("hidden");
   }
 
-  async function previewPreset(name) {
+  async function previewPreset(name, set = "local") {
     if (presetBusy) return;
     presetBusy = true;
     setPresetStatus("конвертация и проверка…");
@@ -1890,9 +1987,9 @@
       const data = await api("/api/presets/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, set }),
       });
-      presetPreview = { name, data };
+      presetPreview = { name, set, data };
       presetView = "preview";
       renderPresetModal();
       setPresetStatus("проверено");
@@ -1903,7 +2000,7 @@
     }
   }
 
-  async function applyPreset(name, restart) {
+  async function applyPreset(name, restart, set = "local") {
     if (presetBusy || (restart && busy)) return;
     if (
       restart &&
@@ -1926,7 +2023,7 @@
       const data = await api("/api/presets/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, restart }),
+        body: JSON.stringify({ name, set, restart }),
       });
       if (data.status) renderStatus(data.status);
       log(
@@ -1957,13 +2054,16 @@
     }
   }
 
-  async function editPreset(name) {
+  async function editPreset(name, set = "local") {
     if (presetBusy) return;
     presetBusy = true;
     setPresetStatus("загрузка…");
     try {
-      const data = await api("/api/presets/" + encodeURIComponent(name));
+      const data = await api(
+        "/api/presets/" + encodeURIComponent(name) + "?set=" + encodeURIComponent(set)
+      );
       presetEditName = name;
+      presetEditSet = set;
       presetEditOriginal = data.content;
       presetView = "edit";
       renderPresetModal();
@@ -1990,7 +2090,10 @@
     setPresetStatus("сохранение…");
     try {
       const data = await api(
-        "/api/presets/" + encodeURIComponent(presetEditName),
+        "/api/presets/" +
+          encodeURIComponent(presetEditName) +
+          "?set=" +
+          encodeURIComponent(presetEditSet),
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -2010,7 +2113,7 @@
     }
   }
 
-  async function copyPreset(name) {
+  async function copyPreset(name, set = "local") {
     const newName = await promptDialog("Новое имя пресета", {
       title: "Копия пресета",
       defaultValue: name + " (копия)",
@@ -2023,7 +2126,7 @@
       await api("/api/presets/copy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, new_name: newName }),
+        body: JSON.stringify({ name, set, new_name: newName }),
       });
       await loadPresets(true);
       setPresetStatus("скопировано: " + newName);
@@ -2034,7 +2137,7 @@
     }
   }
 
-  async function deletePreset(name) {
+  async function deletePreset(name, set = "local") {
     if (presetBusy) return;
     if (
       !(await confirmDialog("Удалить пресет «" + name + "»?", { danger: true }))
@@ -2044,9 +2147,12 @@
     if (presetBusy) return;
     presetBusy = true;
     try {
-      await api("/api/presets/" + encodeURIComponent(name), {
-        method: "DELETE",
-      });
+      await api(
+        "/api/presets/" + encodeURIComponent(name) + "?set=" + encodeURIComponent(set),
+        {
+          method: "DELETE",
+        }
+      );
       await loadPresets(true);
       setPresetStatus("в корзину: " + name);
     } catch (error) {
@@ -2067,7 +2173,6 @@
       importedLabel +
       ", пропущено " +
       data.skipped.length +
-      (data.foreign ? ` (из другого источника: ${data.foreign})` : "") +
       ", ошибок " +
       data.errors.length +
       ", ассетов: " +
@@ -2143,7 +2248,6 @@
     $("net-zip-import").disabled = value;
     $("net-github-import").disabled = value;
     $("net-overwrite").disabled = value;
-    $("net-allow-switch").disabled = value;
     document
       .querySelectorAll("#net-sources input[type=checkbox]")
       .forEach((box) => {
@@ -2153,21 +2257,13 @@
 
   function updateNetOverwriteHint() {
     const box = $("net-overwrite");
-    const switchBox = $("net-allow-switch");
     const hint = $("net-overwrite-hint");
     if (!box || !hint) return;
     const enabled = box.checked;
-    const allowSwitch = Boolean(switchBox && switchBox.checked);
     hint.classList.toggle("on", enabled);
-    if (!enabled) {
-      hint.textContent = "существующие пресеты пропускаются, добавляются только новые";
-    } else if (allowSwitch) {
-      hint.textContent =
-        "обновляются только более новые версии; смена источника разрешена";
-    } else {
-      hint.textContent =
-        "обновляются только более новые версии; пресеты из другого источника не заменяются";
-    }
+    hint.textContent = enabled
+      ? "обновляются только более новые версии внутри каждого набора"
+      : "существующие пресеты в наборе пропускаются, добавляются только новые";
   }
 
   function renderNetSources() {
@@ -2199,6 +2295,10 @@
   }
 
   function openNetDialog() {
+    if (presetSetFilter && presetSetFilter !== "local") {
+      netSelected.clear();
+      netSelected.add(presetSetFilter);
+    }
     renderNetSources();
     setNetRunning(false);
     updateNetOverwriteHint();
@@ -2286,6 +2386,7 @@
       const form = new FormData();
       form.append("file", file);
       form.append("overwrite", overwrite ? "true" : "false");
+      form.append("set", "local");
       const data = await streamPresetTask(
         "/api/presets/import/stream",
         form,
@@ -2320,6 +2421,8 @@
         }
       );
       await loadPresets(true);
+      presetSetFilter = "local";
+      renderPresetModal();
       applyPresetImportResult(data, `Импорт ZIP (${file.name})`);
       setProgress(100, "импорт завершён");
     } catch (error) {
@@ -2342,12 +2445,8 @@
       return;
     }
     const overwrite = $("net-overwrite").checked;
-    const allowSourceSwitch = $("net-allow-switch").checked;
     const modeNote = overwrite
-      ? "Изменённые пресеты будут обновлены, неизменённые пропущены." +
-        (allowSourceSwitch
-          ? "\nРазрешена замена пресетов, установленных из другого источника."
-          : "\nПресеты, установленные из другого источника, останутся без изменений.")
+      ? "Изменённые пресеты будут обновлены, неизменённые пропущены."
       : "Существующие пресеты будут пропущены, добавятся только новые.";
     if (
       !(await confirmDialog(
@@ -2366,7 +2465,6 @@
     progressLog(`Источников выбрано: ${sources.length}`);
     let updated = 0;
     let unchanged = 0;
-    let foreign = 0;
     let skipped = 0;
     let errors = 0;
     try {
@@ -2384,7 +2482,6 @@
             {
               source: source.id,
               overwrite,
-              allow_source_switch: allowSourceSwitch,
             },
             (event) => {
               if (event.stage === "import") {
@@ -2418,7 +2515,6 @@
           );
           updated += data.updated;
           unchanged += data.unchanged;
-          foreign += data.foreign || 0;
           skipped += data.skipped.length;
           errors += data.errors.length;
         } catch (error) {
@@ -2430,17 +2526,17 @@
         }
       }
       await loadPresets(true);
+      if (sources.length === 1) {
+        presetSetFilter = sources[0].id;
+        renderPresetModal();
+      }
       setProgress(100, "импорт завершён");
       progressLog(
-        `Итог: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}` +
-          (foreign ? ` (из другого источника ${foreign})` : "") +
-          `, ошибок ${errors}`,
+        `Итог: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}, ошибок ${errors}`,
         errors ? "pending" : "ok"
       );
       showToast(
-        `Обновление: обновлено ${updated}, без изменений ${unchanged}` +
-          (foreign ? `, других источников ${foreign}` : "") +
-          `, ошибок ${errors}`,
+        `Обновление: обновлено ${updated}, без изменений ${unchanged}, ошибок ${errors}`,
         errors ? "pending" : "ok"
       );
       setPresetToolbarStatus(
@@ -2483,7 +2579,6 @@
     }
   });
   $("net-overwrite").addEventListener("change", updateNetOverwriteHint);
-  $("net-allow-switch").addEventListener("change", updateNetOverwriteHint);
   $("net-zip-import").addEventListener("click", () => {
     $("net-zip-file").click();
   });

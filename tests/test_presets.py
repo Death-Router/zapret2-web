@@ -1,4 +1,5 @@
 import io
+import json
 import urllib.error
 import zipfile
 
@@ -265,17 +266,26 @@ def test_check_backfills_missing_source_hash_without_changing_preset(monkeypatch
     presets.sync_remote_presets(source, overwrite=False)
 
     # Имитируем импорт старой версией: мета есть, хешей источников нет.
-    meta = presets._read_meta("chk-legacy")
+    meta = presets._read_meta("chk-legacy", source)
     meta.pop("source_hashes", None)
     meta.pop("source_sha256", None)
-    presets._write_meta("chk-legacy", meta)
-    before = presets.preset_path("chk-legacy").read_text(encoding="utf-8")
+    presets._write_meta("chk-legacy", meta, source)
+    before = presets.preset_path("chk-legacy", source).read_text(
+        encoding="utf-8"
+    )
 
     result = presets.check_remote_presets(source)
     assert result["unchanged"] == 1
     assert result["unknown"] == 0
-    assert presets.preset_path("chk-legacy").read_text(encoding="utf-8") == before
-    assert presets._read_meta("chk-legacy").get("source_hashes", {}).get(source)
+    assert (
+        presets.preset_path("chk-legacy", source).read_text(encoding="utf-8")
+        == before
+    )
+    assert (
+        presets._read_meta("chk-legacy", source)
+        .get("source_hashes", {})
+        .get(source)
+    )
 
 
 def test_check_remote_presets_emits_progress_stages(monkeypatch):
@@ -331,7 +341,7 @@ def test_repeat_sync_does_not_rewrite_unchanged_presets(monkeypatch):
     monkeypatch.setattr(
         presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
     )
-    path = presets.preset_path("chk-idem")
+    path = presets.preset_path("chk-idem", source)
 
     first = presets.sync_remote_presets(source, overwrite=True)
     assert first["updated"] == 1
@@ -376,7 +386,7 @@ def test_repeat_sync_with_crlf_source_is_idempotent(monkeypatch):
     monkeypatch.setattr(
         presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
     )
-    path = presets.preset_path("chk-crlf")
+    path = presets.preset_path("chk-crlf", source)
 
     first = presets.sync_remote_presets(source, overwrite=True)
     assert first["updated"] == 1
@@ -415,6 +425,7 @@ def test_preset_version_parsing_and_comparison():
 
 def test_overwrite_updates_newer_and_skips_older_version(monkeypatch):
     source = "zapret2-youtube-discord"
+    path = presets.preset_path("chk-ver", source)
     archives = {
         "v1": _repo_zip(
             {"presets/chk-ver.txt": b"# BuiltinVersion: 1.0\n--name=v1\n"}
@@ -428,14 +439,14 @@ def test_overwrite_updates_newer_and_skips_older_version(monkeypatch):
         presets, "_download_remote_zip", lambda url, timeout=45.0: archives["v1"]
     )
     presets.sync_remote_presets(source, overwrite=True)
-    assert "--name=v1" in presets.preset_path("chk-ver").read_text(encoding="utf-8")
+    assert "--name=v1" in path.read_text(encoding="utf-8")
 
     monkeypatch.setattr(
         presets, "_download_remote_zip", lambda url, timeout=45.0: archives["v2"]
     )
     updated = presets.sync_remote_presets(source, overwrite=True)
     assert updated["imported"] and not updated["skipped"]
-    assert "--name=v2" in presets.preset_path("chk-ver").read_text(encoding="utf-8")
+    assert "--name=v2" in path.read_text(encoding="utf-8")
 
     # Откат на старую версию не должен перезаписывать установленную.
     monkeypatch.setattr(
@@ -445,17 +456,17 @@ def test_overwrite_updates_newer_and_skips_older_version(monkeypatch):
     assert rolled_back["imported"] == []
     assert rolled_back["skipped"]
     assert "старее" in rolled_back["skipped"][0]["reason"]
-    assert "--name=v2" in presets.preset_path("chk-ver").read_text(encoding="utf-8")
+    assert "--name=v2" in path.read_text(encoding="utf-8")
 
     check = presets.check_remote_presets(source)
     assert check["older"] == 1
     assert check["changed"] == 0
 
 
-def test_source_switch_is_skipped_by_default_and_allowed_explicitly(monkeypatch):
+def test_sources_with_same_preset_name_live_in_separate_sets(monkeypatch):
     from_a = "zapret2-youtube-discord"
     from_b = "zui"
-    name = "chk-switch"
+    name = "chk-sets"
     archive_a = _repo_zip(
         {f"presets/{name}.txt": b"# BuiltinVersion: 1.0\n--name=from-a\n"}
     )
@@ -476,29 +487,55 @@ def test_source_switch_is_skipped_by_default_and_allowed_explicitly(monkeypatch)
 
     first = presets.sync_remote_presets(from_a, overwrite=True)
     assert first["updated"] == 1
-    path = presets.preset_path(name)
-    assert "--name=from-a" in path.read_text(encoding="utf-8")
+    second = presets.sync_remote_presets(from_b, overwrite=True)
+    assert second["updated"] == 1
 
-    # Другой источник не должен перетирать уже установленный пресет.
-    blocked = presets.sync_remote_presets(from_b, overwrite=True)
-    assert blocked["updated"] == 0
-    assert blocked["foreign"] == 1
-    assert "другого источника" in blocked["skipped"][0]["reason"]
-    assert "--name=from-a" in path.read_text(encoding="utf-8")
+    path_a = presets.preset_path(name, from_a)
+    path_b = presets.preset_path(name, from_b)
+    assert path_a != path_b
+    assert "--name=from-a" in path_a.read_text(encoding="utf-8")
+    assert "--name=from-b" in path_b.read_text(encoding="utf-8")
 
-    check = presets.check_remote_presets(from_b)
-    assert check["foreign"] == 1
-    assert check["changed"] == 0
+    # Оба набора видны в списке, у каждого свой id и заголовок.
+    items = {item["id"]: item for item in presets.list_presets()}
+    assert f"{from_a}/{name}" in items
+    assert f"{from_b}/{name}" in items
+    assert items[f"{from_b}/{name}"]["set_title"] == "ZUI"
 
-    # Явное разрешение смены источника заменяет пресет.
-    switched = presets.sync_remote_presets(
-        from_b, overwrite=True, allow_source_switch=True
+    # Повторные импорты ничего не перетирают между наборами.
+    assert presets.sync_remote_presets(from_a, overwrite=True)["updated"] == 0
+    assert presets.sync_remote_presets(from_b, overwrite=True)["updated"] == 0
+    assert "--name=from-a" in path_a.read_text(encoding="utf-8")
+    assert "--name=from-b" in path_b.read_text(encoding="utf-8")
+
+
+def test_legacy_flat_presets_are_migrated_into_sets(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    presets_dir = data_root / "presets"
+    presets_dir.mkdir(parents=True)
+    (presets_dir / "old-gui.txt").write_text("--name=gui\n", encoding="utf-8")
+    (presets_dir / "old-gui.json").write_text(
+        json.dumps({"origin": "zapretgui"}, ensure_ascii=False),
+        encoding="utf-8",
     )
-    assert switched["updated"] == 1
-    assert switched["foreign"] == 0
-    assert "--name=from-b" in path.read_text(encoding="utf-8")
-    assert presets.check_remote_presets(from_b)["unchanged"] == 1
-    assert presets.check_remote_presets(from_a)["foreign"] == 1
+    (presets_dir / "old-manual.txt").write_text("--name=manual\n", encoding="utf-8")
+    state_dir = data_root / "managed"
+    state_dir.mkdir(parents=True)
+    (state_dir / "state.json").write_text(
+        json.dumps({"active": "old-manual"}), encoding="utf-8"
+    )
+
+    monkeypatch.setattr(presets, "PRESETS_DIR", presets_dir)
+    monkeypatch.setattr(presets, "DATA_ROOT", data_root)
+    monkeypatch.setattr(presets, "MANAGED_DIR", state_dir)
+    monkeypatch.setattr(presets, "STATE_FILE", state_dir / "state.json")
+
+    items = {item["id"]: item for item in presets.list_presets()}
+    assert "zapretgui/old-gui" in items
+    assert "local/old-manual" in items
+    assert not (presets_dir / "old-gui.txt").exists()
+    assert (presets_dir / "zapretgui" / "old-gui.json").is_file()
+    assert presets.get_active() == "local/old-manual"
 
 
 def test_import_rejects_asset_path_traversal():

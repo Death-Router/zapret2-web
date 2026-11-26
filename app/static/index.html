@@ -176,6 +176,8 @@
       <span class="hint" id="preset-toolbar-status"></span>
     </div>
 
+    <div class="preset-tabs" id="preset-tabs" role="tablist" aria-label="Наборы пресетов"></div>
+
     <div class="view-body" id="preset-body">загрузка…</div>
   </div>
 </div>
@@ -294,15 +296,14 @@
 
     <div class="net-common">
       <div class="net-options">
-        <label class="check" id="net-overwrite-label" title="Действует и для ZIP, и для GitHub: без флажка существующие пресеты пропускаются; с флажком обновляются только более новые версии"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
-        <label class="check" id="net-allow-switch-label" title="По умолчанию пресет остаётся за источником, из которого установлен. Включите, чтобы разрешить замену пресетов из другого источника"><input type="checkbox" id="net-allow-switch" /> разрешить смену источника</label>
+        <label class="check" id="net-overwrite-label" title="Действует и для ZIP, и для GitHub: без флажка существующие пресеты в наборе пропускаются; с флажком обновляются только более новые версии"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
       </div>
       <span class="overwrite-hint" id="net-overwrite-hint" aria-live="polite"></span>
     </div>
 
     <section class="net-section">
       <div class="net-section-head">Импорт из ZIP</div>
-      <p class="hint net-hint">Архив должен содержать папки <span class="mono">presets/</span>, <span class="mono">lua/</span>, <span class="mono">bin/</span>, <span class="mono">lists/</span>.</p>
+      <p class="hint net-hint">Архив должен содержать папки <span class="mono">presets/</span>, <span class="mono">lua/</span>, <span class="mono">bin/</span>, <span class="mono">lists/</span>. Пресеты попадут в набор <b>«Локальные»</b>.</p>
       <button class="btn small" id="net-zip-import">⬆ Импорт ZIP</button>
       <input type="file" id="net-zip-file" accept=".zip,application/zip" hidden />
     </section>

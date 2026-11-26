@@ -55,6 +55,16 @@ _LIST_OPT_RE = re.compile(
     r'(?:"([^"]+)"|([^\s"]+))'
 )
 _NAME_RE = re.compile(r"^[^\x00/\\]{1,120}$")
+_SET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+
+LOCAL_SET = "local"
+SET_TITLES: dict[str, str] = {
+    LOCAL_SET: "Локальные",
+    "zapretgui": "Zapret2 GUI",
+    "magisk-zapret2": "Magisk Zapret2",
+    "zui": "ZUI",
+    "zapret2-youtube-discord": "YouTube & Discord",
+}
 
 
 class PresetError(RuntimeError):
@@ -97,47 +107,205 @@ def _safe_name(name: str) -> str:
     return value
 
 
-def preset_path(name: str) -> Path:
-    safe = _safe_name(name)
-    path = PRESETS_DIR / f"{safe}.txt"
+def normalize_set(set_id: str | None) -> str:
+    value = (set_id or "").strip().lower()
+    if not value:
+        return LOCAL_SET
+    if not _SET_RE.match(value):
+        raise PresetError(f"Некорректный набор пресетов: {set_id!r}")
+    return value
+
+
+def set_title(set_id: str) -> str:
+    return SET_TITLES.get(set_id, set_id)
+
+
+def _split_preset_ref(name: str, set_id: str | None = None) -> tuple[str, str]:
+    """Разобрать ссылку на пресет: `набор/имя` или просто `имя`."""
+    if set_id is not None:
+        return normalize_set(set_id), str(name or "").strip()
+    text = str(name or "").strip()
+    if "/" in text:
+        prefix, rest = text.split("/", 1)
+        if _SET_RE.match(prefix):
+            return prefix, rest
+    return LOCAL_SET, text
+
+
+def set_path(set_id: str) -> Path:
+    return PRESETS_DIR / normalize_set(set_id)
+
+
+def preset_path(name: str, set_id: str | None = None) -> Path:
+    target_set, target_name = _split_preset_ref(name, set_id)
+    safe = _safe_name(target_name)
+    directory = set_path(target_set)
+    path = directory / f"{safe}.txt"
     try:
-        if path.resolve().parent != PRESETS_DIR.resolve():
-            raise PresetError("Путь пресета выходит за пределы каталога")
+        if path.resolve().parent != directory.resolve():
+            raise PresetError("Путь пресета выходит за пределы набора")
     except (OSError, RuntimeError) as exc:
         raise PresetError(f"Не удалось проверить путь пресета: {exc}") from exc
     return path
 
 
-def meta_path(name: str) -> Path:
-    return PRESETS_DIR / f"{_safe_name(name)}.json"
+def meta_path(name: str, set_id: str | None = None) -> Path:
+    target_set, target_name = _split_preset_ref(name, set_id)
+    return set_path(target_set) / f"{_safe_name(target_name)}.json"
 
 
-def _read_meta(name: str) -> dict:
+def _read_meta(name: str, set_id: str | None = None) -> dict:
     try:
-        return json.loads(meta_path(name).read_text(encoding="utf-8"))
+        return json.loads(meta_path(name, set_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def _write_meta(name: str, data: dict) -> None:
+def _write_meta(name: str, data: dict, set_id: str | None = None) -> None:
     try:
-        _atomic_write_json(meta_path(name), data)
+        _atomic_write_json(meta_path(name, set_id), data)
     except PresetError:
         pass
 
 
-def get_active() -> str | None:
+def _legacy_meta(name: str) -> dict:
+    try:
+        return json.loads(
+            (PRESETS_DIR / f"{name}.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return {}
+
+
+def ensure_layout() -> None:
+    """Разложить старые плоские пресеты по наборам (идемпотентно)."""
+    if not PRESETS_DIR.is_dir():
+        return
+    try:
+        entries = [e for e in os.scandir(PRESETS_DIR) if e.is_file()]
+    except OSError:
+        return
+    if not entries:
+        return
+
+    moved: dict[str, str] = {}
+    for entry in entries:
+        if not entry.name.lower().endswith(".txt"):
+            continue
+        name = entry.name[:-4]
+        try:
+            _safe_name(name)
+        except PresetError:
+            continue
+        origin = str(_legacy_meta(name).get("origin") or "").strip()
+        target_set = origin if _SET_RE.match(origin) else LOCAL_SET
+        directory = set_path(target_set)
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / entry.name
+            if not target.exists():
+                os.replace(entry.path, target)
+            else:
+                Path(entry.path).unlink(missing_ok=True)
+            meta_src = PRESETS_DIR / f"{name}.json"
+            meta_dst = directory / f"{name}.json"
+            if meta_src.exists() and not meta_dst.exists():
+                os.replace(meta_src, meta_dst)
+            moved[name] = target_set
+        except OSError:
+            continue
+
+    for entry in entries:
+        if not entry.name.lower().endswith(".json"):
+            continue
+        name = entry.name[:-5]
+        try:
+            _safe_name(name)
+        except PresetError:
+            continue
+        target_set = moved.get(name)
+        if target_set is None:
+            origin = str(_legacy_meta(name).get("origin") or "").strip()
+            target_set = origin if _SET_RE.match(origin) else LOCAL_SET
+        directory = set_path(target_set)
+        target = directory / entry.name
+        try:
+            if not target.exists():
+                os.replace(entry.path, target)
+            else:
+                Path(entry.path).unlink(missing_ok=True)
+        except OSError:
+            continue
+
+    active = _read_state_active()
+    if active and "/" not in active:
+        _set_state_active(f"{moved.get(active, LOCAL_SET)}/{active}")
+
+
+def list_sets() -> list[dict]:
+    ensure_layout()
+    counts: dict[str, int] = {}
+    if PRESETS_DIR.is_dir():
+        try:
+            with os.scandir(PRESETS_DIR) as iterator:
+                for entry in iterator:
+                    if not entry.is_dir() or not _SET_RE.match(entry.name):
+                        continue
+                    try:
+                        with os.scandir(entry.path) as files:
+                            counts[entry.name] = sum(
+                                1
+                                for item in files
+                                if item.name.lower().endswith(".txt")
+                            )
+                    except OSError:
+                        counts[entry.name] = 0
+        except OSError:
+            pass
+
+    order = [LOCAL_SET, *(sid for sid in REMOTE_SOURCES if sid != LOCAL_SET)]
+    order.extend(sorted(sid for sid in counts if sid not in order))
+    return [
+        {
+            "id": sid,
+            "title": set_title(sid),
+            "count": counts.get(sid, 0),
+        }
+        for sid in order
+    ]
+
+
+def _read_state_active() -> str | None:
     try:
         return json.loads(STATE_FILE.read_text(encoding="utf-8")).get("active")
     except (OSError, ValueError):
         return None
 
 
-def set_active(name: str) -> None:
+def _set_state_active(preset_id: str) -> None:
     MANAGED_DIR.mkdir(parents=True, exist_ok=True)
     _atomic_write_json(
-        STATE_FILE, {"active": _safe_name(name), "updated_at": _now()}
+        STATE_FILE, {"active": preset_id, "updated_at": _now()}
     )
+
+
+def get_active() -> str | None:
+    value = _read_state_active()
+    if not value:
+        return None
+    if "/" in value:
+        prefix, name = value.split("/", 1)
+        if _SET_RE.match(prefix):
+            return f"{prefix}/{name}"
+    for set_id in [s["id"] for s in list_sets()]:
+        if preset_path(value, set_id).exists():
+            return f"{set_id}/{value}"
+    return f"{LOCAL_SET}/{value}"
+
+
+def set_active(name: str, set_id: str | None = None) -> None:
+    target_set, target_name = _split_preset_ref(name, set_id)
+    _set_state_active(f"{target_set}/{_safe_name(target_name)}")
 
 
 def clear_active() -> None:
@@ -440,97 +608,120 @@ _PRESET_LIST_CACHE: dict[
 ] = {}
 
 
-def list_presets() -> list[dict]:
+def list_presets(set_id: str | None = None) -> list[dict]:
+    ensure_layout()
     active = get_active()
     items: list[dict] = []
+    sets = list_sets()
+    if set_id is not None:
+        target_set = normalize_set(set_id)
+        sets = [item for item in sets if item["id"] == target_set]
     if not PRESETS_DIR.exists():
         return items
 
     exists_cache: dict[tuple[str, str, str], bool] = {}
-    txt_entries: list[os.DirEntry[str]] = []
-    json_mtimes: dict[str, int] = {}
-
-    try:
-        with os.scandir(PRESETS_DIR) as iterator:
-            for entry in iterator:
-                ename = entry.name
-                low = ename.lower()
-                if low.endswith(".txt"):
-                    txt_entries.append(entry)
-                elif low.endswith(".json"):
-                    try:
-                        json_mtimes[ename[:-5]] = entry.stat().st_mtime_ns
-                    except OSError:
-                        pass
-    except OSError:
-        return items
-
-    txt_entries.sort(key=lambda e: e.name.lower())
     seen_paths: set[str] = set()
-    for entry in txt_entries:
-        seen_paths.add(entry.path)
-        name = entry.name[:-4]
-        try:
-            stat = entry.stat()
-            key = (stat.st_mtime_ns, stat.st_size, json_mtimes.get(name, 0))
-            with _PRESET_LIST_LOCK:
-                cached = _PRESET_LIST_CACHE.get(entry.path)
-            if cached and cached[0] == key:
-                req_assets, strategies, imported_at = cached[1]
-            else:
-                text = Path(entry.path).read_text(encoding="utf-8")
-                refs = asset_refs(text)
-                req_assets = tuple(
-                    (ref["kind"], ref["rel"], ref["raw"])
-                    for ref in refs
-                    if ref["kind"] != "windivert" and not ref.get("optional")
-                )
-                strategies = _count_strategies(text)
-                imported_at = _read_meta(name).get("imported_at")
-                with _PRESET_LIST_LOCK:
-                    _PRESET_LIST_CACHE[entry.path] = (
-                        key,
-                        (req_assets, strategies, imported_at),
-                    )
 
-            missing: list[str] = []
-            for kind, rel, raw in req_assets:
-                akey = (kind, rel, raw)
-                ok = exists_cache.get(akey)
-                if ok is None:
-                    try:
-                        target = _safe_asset_target(kind, rel)
-                        ok = target.exists()
-                    except PresetError:
-                        ok = False
-                    if not ok:
-                        raw_path = Path(raw)
-                        ok = (
-                            raw_path.is_absolute()
-                            and ".." not in raw_path.parts
-                            and raw_path.exists()
-                        )
-                    exists_cache[akey] = ok
-                if not ok:
-                    missing.append(f"{kind}/{rel}")
-
-            items.append(
-                {
-                    "name": name,
-                    "file": entry.name,
-                    "strategies": strategies,
-                    "assets_ok": not missing,
-                    "missing": missing,
-                    "mtime": datetime.fromtimestamp(
-                        stat.st_mtime
-                    ).isoformat(timespec="seconds"),
-                    "size": stat.st_size,
-                    "active": name == active,
-                    "imported_at": imported_at,
-                }
-            )
-        except (OSError, UnicodeDecodeError):
+    for current in sets:
+        directory = set_path(current["id"])
+        if not directory.is_dir():
             continue
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            continue
+
+        txt_entries: list[os.DirEntry[str]] = []
+        json_mtimes: dict[str, int] = {}
+        for entry in entries:
+            low = entry.name.lower()
+            if not entry.is_file():
+                continue
+            if low.endswith(".txt"):
+                txt_entries.append(entry)
+            elif low.endswith(".json"):
+                try:
+                    json_mtimes[entry.name[:-5]] = entry.stat().st_mtime_ns
+                except OSError:
+                    pass
+
+        txt_entries.sort(key=lambda e: e.name.lower())
+        for entry in txt_entries:
+            seen_paths.add(entry.path)
+            name = entry.name[:-4]
+            try:
+                stat = entry.stat()
+                key = (
+                    stat.st_mtime_ns,
+                    stat.st_size,
+                    json_mtimes.get(name, 0),
+                )
+                with _PRESET_LIST_LOCK:
+                    cached = _PRESET_LIST_CACHE.get(entry.path)
+                if cached and cached[0] == key:
+                    req_assets, strategies, imported_at = cached[1]
+                else:
+                    text = Path(entry.path).read_text(encoding="utf-8")
+                    refs = asset_refs(text)
+                    req_assets = tuple(
+                        (ref["kind"], ref["rel"], ref["raw"])
+                        for ref in refs
+                        if ref["kind"] != "windivert"
+                        and not ref.get("optional")
+                    )
+                    strategies = _count_strategies(text)
+                    imported_at = _read_meta(name, current["id"]).get(
+                        "imported_at"
+                    )
+                    with _PRESET_LIST_LOCK:
+                        _PRESET_LIST_CACHE[entry.path] = (
+                            key,
+                            (req_assets, strategies, imported_at),
+                        )
+
+                missing: list[str] = []
+                for kind, rel, raw in req_assets:
+                    akey = (kind, rel, raw)
+                    ok = exists_cache.get(akey)
+                    if ok is None:
+                        try:
+                            target = _safe_asset_target(kind, rel)
+                            ok = target.exists()
+                        except PresetError:
+                            ok = False
+                        if not ok:
+                            raw_path = Path(raw)
+                            ok = (
+                                raw_path.is_absolute()
+                                and ".." not in raw_path.parts
+                                and raw_path.exists()
+                            )
+                        exists_cache[akey] = ok
+                    if not ok:
+                        missing.append(f"{kind}/{rel}")
+
+                preset_id = f"{current['id']}/{name}"
+                items.append(
+                    {
+                        "id": preset_id,
+                        "set": current["id"],
+                        "set_title": set_title(current["id"]),
+                        "name": name,
+                        "file": entry.name,
+                        "strategies": strategies,
+                        "assets_ok": not missing,
+                        "missing": missing,
+                        "mtime": datetime.fromtimestamp(
+                            stat.st_mtime
+                        ).isoformat(timespec="seconds"),
+                        "size": stat.st_size,
+                        "active": preset_id == active,
+                        "imported_at": imported_at,
+                    }
+                )
+            except (OSError, UnicodeDecodeError):
+                continue
+
     with _PRESET_LIST_LOCK:
         stale = [k for k in _PRESET_LIST_CACHE if k not in seen_paths]
         for k in stale:
@@ -538,15 +729,19 @@ def list_presets() -> list[dict]:
     return items
 
 
-def read_preset(name: str) -> dict:
-    path = preset_path(name)
+def read_preset(name: str, set_id: str | None = None) -> dict:
+    target_set, target_name = _split_preset_ref(name, set_id)
+    path = preset_path(target_name, target_set)
     try:
         text = path.read_text(encoding="utf-8")
         stat = path.stat()
     except FileNotFoundError as exc:
         raise PresetNotFound(f"Пресет не найден: {name}") from exc
     return {
-        "name": _safe_name(name),
+        "id": f"{target_set}/{target_name}",
+        "set": target_set,
+        "set_title": set_title(target_set),
+        "name": _safe_name(target_name),
         "content": text,
         "strategies": _count_strategies(text),
         "assets": asset_details(text),
@@ -555,12 +750,12 @@ def read_preset(name: str) -> dict:
             timespec="seconds"
         ),
         "size": stat.st_size,
-        "active": get_active() == name,
-        "meta": _read_meta(name),
+        "active": get_active() == f"{target_set}/{target_name}",
+        "meta": _read_meta(target_name, target_set),
     }
 
 
-def save_preset(name: str, content: str) -> dict:
+def save_preset(name: str, content: str, set_id: str | None = None) -> dict:
     if "\x00" in content:
         raise PresetError("Пресет содержит нулевые байты")
     data = content.encode("utf-8")
@@ -568,54 +763,64 @@ def save_preset(name: str, content: str) -> dict:
         raise PresetError("Пресет слишком большой")
     if not content.strip():
         raise PresetError("Пресет пуст")
-    path = preset_path(name)
+    target_set, target_name = _split_preset_ref(name, set_id)
+    path = preset_path(target_name, target_set)
     _atomic_write_text(path, content)
-    meta = _read_meta(name)
+    meta = _read_meta(target_name, target_set)
     meta.update({"updated_at": _now()})
-    _write_meta(name, meta)
-    return read_preset(name)
+    _write_meta(target_name, meta, target_set)
+    return read_preset(target_name, target_set)
 
 
-def delete_preset(name: str) -> None:
-    path = preset_path(name)
+def delete_preset(name: str, set_id: str | None = None) -> None:
+    target_set, target_name = _split_preset_ref(name, set_id)
+    path = preset_path(target_name, target_set)
     if not path.exists():
         raise PresetNotFound(f"Пресет не найден: {name}")
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     TRASH_DIR.mkdir(parents=True, exist_ok=True)
-    target = TRASH_DIR / f"{stamp}-{path.name}"
+    target = TRASH_DIR / f"{stamp}-{target_set}@{path.name}"
     counter = 1
     while target.exists():
-        target = TRASH_DIR / f"{stamp}-{counter}-{path.name}"
+        target = TRASH_DIR / f"{stamp}-{counter}-{target_set}@{path.name}"
         counter += 1
     _atomic_write_bytes(target, path.read_bytes())
     path.unlink()
 
-    meta = meta_path(name)
+    meta = meta_path(target_name, target_set)
     if meta.exists():
         try:
-            meta_target = TRASH_DIR / f"{stamp}-{meta.name}"
+            meta_target = TRASH_DIR / f"{stamp}-{target_set}@{meta.name}"
             _atomic_write_bytes(meta_target, meta.read_bytes())
             meta.unlink()
         except OSError:
             pass
-    if get_active() == name:
+    if get_active() == f"{target_set}/{target_name}":
         clear_active()
 
 
-def copy_preset(name: str, new_name: str) -> dict:
-    source = preset_path(name)
+def copy_preset(
+    name: str, new_name: str, set_id: str | None = None
+) -> dict:
+    target_set, target_name = _split_preset_ref(name, set_id)
+    source = preset_path(target_name, target_set)
     if not source.exists():
         raise PresetNotFound(f"Пресет не найден: {name}")
-    target = preset_path(new_name)
+    target = preset_path(new_name, target_set)
     if target.exists():
         raise PresetError(f"Пресет уже существует: {new_name}")
     text = source.read_text(encoding="utf-8")
     _atomic_write_text(target, text)
-    meta = _read_meta(name)
-    meta.update({"copied_from": name, "imported_at": _now()})
-    _write_meta(new_name, meta)
-    return read_preset(new_name)
+    meta = _read_meta(target_name, target_set)
+    meta.update(
+        {
+            "copied_from": f"{target_set}/{target_name}",
+            "imported_at": _now(),
+        }
+    )
+    _write_meta(new_name, meta, target_set)
+    return read_preset(new_name, target_set)
 
 
 def _zip_parts(name: str) -> list[str]:
@@ -823,9 +1028,10 @@ def _import_one(
     source: str,
     validator: Callable[[str, str], None] | None = None,
     origin: str = "",
-    allow_source_switch: bool = False,
+    set_id: str = LOCAL_SET,
 ) -> dict:
-    path = preset_path(name)
+    target_set = normalize_set(set_id)
+    path = preset_path(name, target_set)
     if path.exists() and not overwrite:
         raise PresetError("Пресет уже существует (включите перезапись)")
 
@@ -909,20 +1115,7 @@ def _import_one(
         except OSError:
             unchanged = False
 
-    meta_before = _read_meta(name)
-    installed_origin = str(meta_before.get("origin") or "")
-    if (
-        not unchanged
-        and origin
-        and installed_origin
-        and installed_origin != origin
-        and not allow_source_switch
-    ):
-        raise PresetError(
-            f"пресет установлен из другого источника ({installed_origin}) "
-            "— замена запрещена"
-        )
-
+    meta_before = _read_meta(name, target_set)
     digest = _sha256(text.encode("utf-8"))
     incoming_version = _preset_version(text)
     versions = dict(meta_before.get("source_versions") or {})
@@ -964,6 +1157,7 @@ def _import_one(
             name,
             {
                 "name": name,
+                "set": target_set,
                 "source": source,
                 "origin": origin or None,
                 "source_hashes": hashes,
@@ -974,6 +1168,7 @@ def _import_one(
                 "missing": [],
                 "strategies": _count_strategies(rewritten),
             },
+            target_set,
         )
     else:
         # Пресет не изменился: обновляем сведения об источнике, если их не было.
@@ -990,6 +1185,7 @@ def _import_one(
                 meta_before.update(
                     {
                         "name": name,
+                        "set": target_set,
                         "source": source,
                         "source_hashes": hashes,
                         "source_versions": versions,
@@ -997,9 +1193,10 @@ def _import_one(
                         "strategies": _count_strategies(rewritten),
                     }
                 )
-                _write_meta(name, meta_before)
+                _write_meta(name, meta_before, target_set)
     return {
         "name": name,
+        "set": target_set,
         "assets_used": sorted(used),
         "assets_written": sorted(written),
         "strategies": _count_strategies(rewritten),
@@ -1013,8 +1210,9 @@ def import_tree(
     validator: Callable[[str, str], None] | None = None,
     origin: str = "",
     progress: Callable[[dict], None] | None = None,
-    allow_source_switch: bool = False,
+    set_id: str = LOCAL_SET,
 ) -> dict:
+    target_set = normalize_set(set_id)
     if not files:
         raise PresetError("Не передано ни одного файла")
     if len(files) > MAX_ZIP_FILES:
@@ -1061,7 +1259,7 @@ def import_tree(
                 rel,
                 validator,
                 origin,
-                allow_source_switch,
+                target_set,
             )
             used.update(result.pop("assets_used", []))
             written.update(result.pop("assets_written", []))
@@ -1082,7 +1280,6 @@ def import_tree(
             if (
                 "уже существует" in message
                 or "старее" in message
-                or "другого источника" in message
             ):
                 skipped.append({"preset": base, "reason": message})
                 _notify(
@@ -1108,20 +1305,12 @@ def import_tree(
     older_skipped = sum(
         1 for item in skipped if "старее" in item.get("reason", "")
     )
-    foreign_skipped = sum(
-        1 for item in skipped if "другого источника" in item.get("reason", "")
-    )
     _notify(
         progress,
         "done",
         f"обновлено {updated}, без изменений {unchanged_count}, "
         f"пропущено {len(skipped)}"
         + (f" (старее {older_skipped})" if older_skipped else "")
-        + (
-            f" (из другого источника {foreign_skipped})"
-            if foreign_skipped
-            else ""
-        )
         + f", ошибок {len(errors)}",
         1.0,
         total,
@@ -1132,8 +1321,8 @@ def import_tree(
         "updated": updated,
         "unchanged": unchanged_count,
         "skipped": skipped,
-        "foreign": foreign_skipped,
         "errors": errors,
+        "set": target_set,
         "assets_used": len(used),
         "assets_copied": len(written),
     }
@@ -1144,14 +1333,14 @@ def import_zip(
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
     progress: Callable[[dict], None] | None = None,
-    allow_source_switch: bool = False,
+    set_id: str = LOCAL_SET,
 ) -> dict:
     return import_tree(
         _read_zip_files(data),
         overwrite,
         validator=validator,
         progress=progress,
-        allow_source_switch=allow_source_switch,
+        set_id=set_id,
     )
 
 
@@ -1381,7 +1570,8 @@ def check_remote_presets(
     _notify(progress, "classify", f"разобрано файлов: {len(files)}", 0.46)
     presets, assets = _classify_files(files)
 
-    new = changed = unchanged = unknown = older = foreign = errors = 0
+    new = changed = unchanged = unknown = older = errors = 0
+    target_set = source["id"]
     names: set[str] = set()
     total = len(presets)
     step = max(1, total // 10)
@@ -1406,16 +1596,12 @@ def check_remote_presets(
             continue
         names.add(name)
 
-        path = PRESETS_DIR / f"{name}.txt"
+        path = preset_path(name, target_set)
         if not path.exists():
             new += 1
             continue
         digest = _sha256(text.encode("utf-8"))
-        meta = _read_meta(name)
-        installed_origin = str(meta.get("origin") or "")
-        if installed_origin and installed_origin != source["id"]:
-            foreign += 1
-            continue
+        meta = _read_meta(name, target_set)
         hashes = dict(meta.get("source_hashes") or {})
         versions = dict(meta.get("source_versions") or {})
         expected = str(hashes.get(source["id"]) or "")
@@ -1446,13 +1632,14 @@ def check_remote_presets(
             meta.update(
                 {
                     "name": name,
+                    "set": target_set,
                     "source": rel,
                     "source_hashes": hashes,
                     "source_versions": versions,
                     "imported_at": meta.get("imported_at") or _now(),
                 }
             )
-            _write_meta(name, meta)
+            _write_meta(name, meta, target_set)
             unchanged += 1
         else:
             changed += 1
@@ -1462,7 +1649,6 @@ def check_remote_presets(
         "done",
         f"готово: новых {new}, изменённых {changed}, без изменений {unchanged}"
         + (f", старее {older}" if older else "")
-        + (f", из другого источника {foreign}" if foreign else "")
         + (f", без хеша {unknown}" if unknown else "")
         + (f", ошибок {errors}" if errors else ""),
         1.0,
@@ -1480,7 +1666,6 @@ def check_remote_presets(
         "unchanged": unchanged,
         "unknown": unknown,
         "older": older,
-        "foreign": foreign,
         "errors": errors,
     }
 
@@ -1490,7 +1675,6 @@ def sync_remote_presets(
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
     progress: Callable[[dict], None] | None = None,
-    allow_source_switch: bool = False,
 ) -> dict:
     source = REMOTE_SOURCES.get((source_id or "").strip())
     if source is None:
@@ -1522,7 +1706,7 @@ def sync_remote_presets(
         validator=validator,
         origin=source["id"],
         progress=scaled,
-        allow_source_switch=allow_source_switch,
+        set_id=source["id"],
     )
     return {
         "source": source["id"],

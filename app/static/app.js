@@ -1648,7 +1648,7 @@
     const host = $("preset-tabs");
     if (!host) return;
     host.innerHTML = "";
-    const sets = (presetData.sets || []).filter((item) => item.count > 0);
+    const sets = (presetData.sets || []);
     if (!sets.length) {
       host.classList.add("hidden");
       return;
@@ -1699,9 +1699,25 @@
     if (!visible.length) {
       const empty = document.createElement("div");
       empty.className = "strategy-empty";
-      empty.textContent = query
-        ? "Ничего не найдено"
-        : "В этом наборе пока нет пресетов";
+      if (presetSetFilter) {
+        const title = setTitleOf(presetSetFilter);
+        empty.textContent = `В наборе «${title}» пока нет пресетов.`;
+        if (presetSetFilter !== "local") {
+          const update = document.createElement("button");
+          update.className = "btn small apply";
+          update.textContent = `⟳ Обновить «${title}»`;
+          update.addEventListener("click", openNetDialog);
+          empty.append(document.createElement("br"), update);
+        } else {
+          const hint = document.createElement("div");
+          hint.className = "param-hint";
+          hint.textContent =
+            "Сюда попадают пресеты из ZIP-импорта «Обновление пресетов».";
+          empty.append(hint);
+        }
+      } else {
+        empty.textContent = query ? "Ничего не найдено" : "Пресетов пока нет";
+      }
       body.append(empty);
       return;
     }
@@ -1935,9 +1951,7 @@
       presetData = data;
       if (
         presetSetFilter &&
-        !(data.sets || []).some(
-          (item) => item.id === presetSetFilter && item.count > 0
-        )
+        !(data.sets || []).some((item) => item.id === presetSetFilter)
       ) {
         presetSetFilter = null;
       }

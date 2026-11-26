@@ -538,6 +538,41 @@ def test_legacy_flat_presets_are_migrated_into_sets(tmp_path, monkeypatch):
     assert presets.get_active() == "local/old-manual"
 
 
+def test_local_presets_with_known_source_hash_are_reassigned(
+    tmp_path, monkeypatch
+):
+    data_root = tmp_path / "data"
+    presets_dir = data_root / "presets"
+    local_dir = presets_dir / "local"
+    local_dir.mkdir(parents=True)
+    (local_dir / "old-src.txt").write_text("--name=x\n", encoding="utf-8")
+    (local_dir / "old-src.json").write_text(
+        json.dumps(
+            {
+                "name": "old-src",
+                "origin": None,
+                "source_hashes": {"zapretgui": "abc"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(presets, "PRESETS_DIR", presets_dir)
+    monkeypatch.setattr(presets, "DATA_ROOT", data_root)
+    monkeypatch.setattr(presets, "MANAGED_DIR", data_root / "managed")
+    monkeypatch.setattr(presets, "STATE_FILE", data_root / "managed" / "state.json")
+    presets._LAYOUT_READY.discard(str(presets_dir))
+
+    items = {item["id"]: item for item in presets.list_presets()}
+    assert "zapretgui/old-src" in items
+    assert not (local_dir / "old-src.txt").exists()
+    meta = json.loads(
+        (presets_dir / "zapretgui" / "old-src.json").read_text(encoding="utf-8")
+    )
+    assert meta["origin"] == "zapretgui"
+    assert meta["set"] == "zapretgui"
+
+
 def test_import_rejects_asset_path_traversal():
     escaped = presets.DATA_ROOT.parent / "escaped-pwn.lua"
     escaped.unlink(missing_ok=True)

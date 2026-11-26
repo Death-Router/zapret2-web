@@ -177,6 +177,63 @@ def _legacy_meta(name: str) -> dict:
         return {}
 
 
+def _infer_set(meta: dict) -> str:
+    """Определить набор по мета: origin, иначе единственный известный источник."""
+    origin = str(meta.get("origin") or "").strip()
+    if origin and _SET_RE.match(origin):
+        return origin
+    hashes = meta.get("source_hashes") or {}
+    if isinstance(hashes, dict):
+        keys = {
+            key
+            for key in hashes
+            if isinstance(key, str) and _SET_RE.match(key)
+        }
+        if len(keys) == 1:
+            return keys.pop()
+    return LOCAL_SET
+
+
+def _reassign_legacy_sets() -> None:
+    """Перенести пресеты без origin из «Локальных» в набор по source_hashes."""
+    local_dir = set_path(LOCAL_SET)
+    if not local_dir.is_dir():
+        return
+    active = _read_state_active()
+    new_active = active
+    for meta_file in sorted(local_dir.glob("*.json")):
+        name = meta_file.stem
+        try:
+            _safe_name(name)
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, PresetError):
+            continue
+        if str(meta.get("origin") or "").strip():
+            continue
+        target_set = _infer_set(meta)
+        if target_set == LOCAL_SET:
+            continue
+        source_txt = local_dir / f"{name}.txt"
+        if not source_txt.exists():
+            continue
+        target_dir = set_path(target_set)
+        if (target_dir / source_txt.name).exists():
+            continue
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            os.replace(source_txt, target_dir / source_txt.name)
+            os.replace(meta_file, target_dir / meta_file.name)
+        except OSError:
+            continue
+        meta["origin"] = target_set
+        meta["set"] = target_set
+        _write_meta(name, meta, target_set)
+        if active == f"{LOCAL_SET}/{name}":
+            new_active = f"{target_set}/{name}"
+    if new_active != active and new_active:
+        _set_state_active(new_active)
+
+
 def ensure_layout() -> None:
     """Разложить старые плоские пресеты по наборам (идемпотентно)."""
     if not PRESETS_DIR.is_dir():
@@ -185,9 +242,15 @@ def ensure_layout() -> None:
         entries = [e for e in os.scandir(PRESETS_DIR) if e.is_file()]
     except OSError:
         return
-    if not entries:
-        return
+    if entries:
+        _migrate_flat_files(entries)
+    key = str(PRESETS_DIR)
+    if key not in _LAYOUT_READY:
+        _reassign_legacy_sets()
+        _LAYOUT_READY.add(key)
 
+
+def _migrate_flat_files(entries: list[os.DirEntry[str]]) -> None:
     moved: dict[str, str] = {}
     for entry in entries:
         if not entry.name.lower().endswith(".txt"):
@@ -197,8 +260,7 @@ def ensure_layout() -> None:
             _safe_name(name)
         except PresetError:
             continue
-        origin = str(_legacy_meta(name).get("origin") or "").strip()
-        target_set = origin if _SET_RE.match(origin) else LOCAL_SET
+        target_set = _infer_set(_legacy_meta(name))
         directory = set_path(target_set)
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -225,8 +287,7 @@ def ensure_layout() -> None:
             continue
         target_set = moved.get(name)
         if target_set is None:
-            origin = str(_legacy_meta(name).get("origin") or "").strip()
-            target_set = origin if _SET_RE.match(origin) else LOCAL_SET
+            target_set = _infer_set(_legacy_meta(name))
         directory = set_path(target_set)
         target = directory / entry.name
         try:
@@ -599,6 +660,7 @@ def convert_preset(data: bytes, filename: str) -> dict:
 
 
 _PRESET_LIST_LOCK = threading.Lock()
+_LAYOUT_READY: set[str] = set()
 _PRESET_LIST_CACHE: dict[
     str,
     tuple[

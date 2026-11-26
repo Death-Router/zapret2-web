@@ -150,6 +150,9 @@ def test_preset_tabs_split_sets():
     assert 'id="preset-tabs"' in html
     assert "function renderPresetTabs(" in script
     assert "presetSetFilter" in script
+    # Пустые наборы тоже видны: иначе непонятно, где Zapret2 GUI.
+    assert "(presetData.sets || []);" in script
+    assert "count > 0" not in script
     assert '?set=' in script
     assert 'form.append("set", "local")' in script
 

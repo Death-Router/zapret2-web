@@ -292,8 +292,11 @@
   <div class="dialog-card net-card">
     <h2 class="dialog-title" id="net-update-title">Обновление пресетов</h2>
 
-    <div class="net-options net-common">
-      <label class="check" id="net-overwrite-label" title="Действует и для ZIP, и для GitHub: без флажка существующие пресеты пропускаются; с флажком обновляются только более новые версии"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
+    <div class="net-common">
+      <div class="net-options">
+        <label class="check" id="net-overwrite-label" title="Действует и для ZIP, и для GitHub: без флажка существующие пресеты пропускаются; с флажком обновляются только более новые версии"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
+        <label class="check" id="net-allow-switch-label" title="По умолчанию пресет остаётся за источником, из которого установлен. Включите, чтобы разрешить замену пресетов из другого источника"><input type="checkbox" id="net-allow-switch" /> разрешить смену источника</label>
+      </div>
       <span class="overwrite-hint" id="net-overwrite-hint" aria-live="polite"></span>
     </div>
 

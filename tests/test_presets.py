@@ -452,6 +452,55 @@ def test_overwrite_updates_newer_and_skips_older_version(monkeypatch):
     assert check["changed"] == 0
 
 
+def test_source_switch_is_skipped_by_default_and_allowed_explicitly(monkeypatch):
+    from_a = "zapret2-youtube-discord"
+    from_b = "zui"
+    name = "chk-switch"
+    archive_a = _repo_zip(
+        {f"presets/{name}.txt": b"# BuiltinVersion: 1.0\n--name=from-a\n"}
+    )
+    archive_b = _repo_zip(
+        {
+            f"resources/zapret2/presets/{name}.txt": (
+                b"# BuiltinVersion: 1.0\n--name=from-b\n"
+            )
+        }
+    )
+    archives = {
+        presets.REMOTE_SOURCES[from_a]["url"]: archive_a,
+        presets.REMOTE_SOURCES[from_b]["url"]: archive_b,
+    }
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: archives[url]
+    )
+
+    first = presets.sync_remote_presets(from_a, overwrite=True)
+    assert first["updated"] == 1
+    path = presets.preset_path(name)
+    assert "--name=from-a" in path.read_text(encoding="utf-8")
+
+    # Другой источник не должен перетирать уже установленный пресет.
+    blocked = presets.sync_remote_presets(from_b, overwrite=True)
+    assert blocked["updated"] == 0
+    assert blocked["foreign"] == 1
+    assert "другого источника" in blocked["skipped"][0]["reason"]
+    assert "--name=from-a" in path.read_text(encoding="utf-8")
+
+    check = presets.check_remote_presets(from_b)
+    assert check["foreign"] == 1
+    assert check["changed"] == 0
+
+    # Явное разрешение смены источника заменяет пресет.
+    switched = presets.sync_remote_presets(
+        from_b, overwrite=True, allow_source_switch=True
+    )
+    assert switched["updated"] == 1
+    assert switched["foreign"] == 0
+    assert "--name=from-b" in path.read_text(encoding="utf-8")
+    assert presets.check_remote_presets(from_b)["unchanged"] == 1
+    assert presets.check_remote_presets(from_a)["foreign"] == 1
+
+
 def test_import_rejects_asset_path_traversal():
     escaped = presets.DATA_ROOT.parent / "escaped-pwn.lua"
     escaped.unlink(missing_ok=True)

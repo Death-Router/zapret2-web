@@ -823,6 +823,7 @@ def _import_one(
     source: str,
     validator: Callable[[str, str], None] | None = None,
     origin: str = "",
+    allow_source_switch: bool = False,
 ) -> dict:
     path = preset_path(name)
     if path.exists() and not overwrite:
@@ -909,6 +910,19 @@ def _import_one(
             unchanged = False
 
     meta_before = _read_meta(name)
+    installed_origin = str(meta_before.get("origin") or "")
+    if (
+        not unchanged
+        and origin
+        and installed_origin
+        and installed_origin != origin
+        and not allow_source_switch
+    ):
+        raise PresetError(
+            f"пресет установлен из другого источника ({installed_origin}) "
+            "— замена запрещена"
+        )
+
     digest = _sha256(text.encode("utf-8"))
     incoming_version = _preset_version(text)
     versions = dict(meta_before.get("source_versions") or {})
@@ -999,6 +1013,7 @@ def import_tree(
     validator: Callable[[str, str], None] | None = None,
     origin: str = "",
     progress: Callable[[dict], None] | None = None,
+    allow_source_switch: bool = False,
 ) -> dict:
     if not files:
         raise PresetError("Не передано ни одного файла")
@@ -1039,7 +1054,14 @@ def import_tree(
             name = _unique_name(_safe_name(base), names)
             names.add(name)
             result = _import_one(
-                name, text, assets, overwrite, rel, validator, origin
+                name,
+                text,
+                assets,
+                overwrite,
+                rel,
+                validator,
+                origin,
+                allow_source_switch,
             )
             used.update(result.pop("assets_used", []))
             written.update(result.pop("assets_written", []))
@@ -1057,7 +1079,11 @@ def import_tree(
                 )
         except PresetError as exc:
             message = str(exc)
-            if "уже существует" in message or "старее" in message:
+            if (
+                "уже существует" in message
+                or "старее" in message
+                or "другого источника" in message
+            ):
                 skipped.append({"preset": base, "reason": message})
                 _notify(
                     progress,
@@ -1082,12 +1108,20 @@ def import_tree(
     older_skipped = sum(
         1 for item in skipped if "старее" in item.get("reason", "")
     )
+    foreign_skipped = sum(
+        1 for item in skipped if "другого источника" in item.get("reason", "")
+    )
     _notify(
         progress,
         "done",
         f"обновлено {updated}, без изменений {unchanged_count}, "
         f"пропущено {len(skipped)}"
         + (f" (старее {older_skipped})" if older_skipped else "")
+        + (
+            f" (из другого источника {foreign_skipped})"
+            if foreign_skipped
+            else ""
+        )
         + f", ошибок {len(errors)}",
         1.0,
         total,
@@ -1098,6 +1132,7 @@ def import_tree(
         "updated": updated,
         "unchanged": unchanged_count,
         "skipped": skipped,
+        "foreign": foreign_skipped,
         "errors": errors,
         "assets_used": len(used),
         "assets_copied": len(written),
@@ -1109,12 +1144,14 @@ def import_zip(
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
     progress: Callable[[dict], None] | None = None,
+    allow_source_switch: bool = False,
 ) -> dict:
     return import_tree(
         _read_zip_files(data),
         overwrite,
         validator=validator,
         progress=progress,
+        allow_source_switch=allow_source_switch,
     )
 
 
@@ -1344,7 +1381,7 @@ def check_remote_presets(
     _notify(progress, "classify", f"разобрано файлов: {len(files)}", 0.46)
     presets, assets = _classify_files(files)
 
-    new = changed = unchanged = unknown = older = errors = 0
+    new = changed = unchanged = unknown = older = foreign = errors = 0
     names: set[str] = set()
     total = len(presets)
     step = max(1, total // 10)
@@ -1375,6 +1412,10 @@ def check_remote_presets(
             continue
         digest = _sha256(text.encode("utf-8"))
         meta = _read_meta(name)
+        installed_origin = str(meta.get("origin") or "")
+        if installed_origin and installed_origin != source["id"]:
+            foreign += 1
+            continue
         hashes = dict(meta.get("source_hashes") or {})
         versions = dict(meta.get("source_versions") or {})
         expected = str(hashes.get(source["id"]) or "")
@@ -1421,6 +1462,7 @@ def check_remote_presets(
         "done",
         f"готово: новых {new}, изменённых {changed}, без изменений {unchanged}"
         + (f", старее {older}" if older else "")
+        + (f", из другого источника {foreign}" if foreign else "")
         + (f", без хеша {unknown}" if unknown else "")
         + (f", ошибок {errors}" if errors else ""),
         1.0,
@@ -1438,6 +1480,7 @@ def check_remote_presets(
         "unchanged": unchanged,
         "unknown": unknown,
         "older": older,
+        "foreign": foreign,
         "errors": errors,
     }
 
@@ -1447,6 +1490,7 @@ def sync_remote_presets(
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
     progress: Callable[[dict], None] | None = None,
+    allow_source_switch: bool = False,
 ) -> dict:
     source = REMOTE_SOURCES.get((source_id or "").strip())
     if source is None:
@@ -1478,6 +1522,7 @@ def sync_remote_presets(
         validator=validator,
         origin=source["id"],
         progress=scaled,
+        allow_source_switch=allow_source_switch,
     )
     return {
         "source": source["id"],

@@ -185,6 +185,7 @@ class PresetApplyPayload(BaseModel):
 class PresetSyncPayload(BaseModel):
     source: str
     overwrite: bool = False
+    allow_source_switch: bool = False
 
 
 class PresetCheckPayload(BaseModel):
@@ -1002,7 +1003,9 @@ def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
 
 @app.post("/api/presets/import/stream")
 async def preset_import_stream(
-    file: UploadFile = File(...), overwrite: bool = Form(False)
+    file: UploadFile = File(...),
+    overwrite: bool = Form(False),
+    allow_source_switch: bool = Form(False),
 ) -> StreamingResponse:
     """Импорт ZIP с потоковой отдачей подзадач (NDJSON)."""
     try:
@@ -1013,7 +1016,11 @@ async def preset_import_stream(
         ) from exc
     return _stream_preset_task(
         lambda emit: import_zip(
-            data, overwrite, _validate_import_preset, progress=emit
+            data,
+            overwrite,
+            _validate_import_preset,
+            progress=emit,
+            allow_source_switch=allow_source_switch,
         )
     )
 
@@ -1027,6 +1034,7 @@ def preset_sync_stream(payload: PresetSyncPayload) -> StreamingResponse:
             payload.overwrite,
             _validate_import_preset,
             progress=emit,
+            allow_source_switch=payload.allow_source_switch,
         )
     )
 
@@ -1039,6 +1047,7 @@ async def preset_sync(payload: PresetSyncPayload) -> dict:
             payload.source,
             payload.overwrite,
             validator=_validate_import_preset,
+            allow_source_switch=payload.allow_source_switch,
         )
     except PresetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

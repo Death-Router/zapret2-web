@@ -178,7 +178,13 @@ def test_check_stream_endpoint_streams_progress(client, monkeypatch):
 
 
 def test_sync_stream_endpoint_streams_progress(client, monkeypatch):
-    def fake(source, overwrite=False, validator=None, progress=None):
+    def fake(
+        source,
+        overwrite=False,
+        validator=None,
+        progress=None,
+        allow_source_switch=False,
+    ):
         if progress:
             progress(
                 {
@@ -211,7 +217,13 @@ def test_sync_stream_endpoint_streams_progress(client, monkeypatch):
 
 
 def test_import_stream_endpoint_streams_progress(client, monkeypatch):
-    def fake(data, overwrite=False, validator=None, progress=None):
+    def fake(
+        data,
+        overwrite=False,
+        validator=None,
+        progress=None,
+        allow_source_switch=False,
+    ):
         if progress:
             progress(
                 {

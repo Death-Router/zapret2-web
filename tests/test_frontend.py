@@ -116,6 +116,7 @@ def test_network_modal_has_zip_github_and_log():
         'id="net-github-import"',
         'id="net-sources"',
         'id="net-overwrite"',
+        'id="net-allow-switch"',
         'id="net-overwrite-hint"',
         'id="progress-bar"',
         'id="progress-meta"',
@@ -140,8 +141,10 @@ def test_overwrite_hint_explains_import_mode():
     script = APP_JS.read_text(encoding="utf-8")
     assert 'id="net-overwrite-hint"' in html
     assert "function updateNetOverwriteHint(" in script
-    assert "старые пропускаются" in script
+    assert "пресеты из другого источника не заменяются" in script
+    assert "смена источника разрешена" in script
     assert "существующие пресеты пропускаются" in script
+    assert "allow_source_switch: allowSourceSwitch" in script
 
 
 def test_overwrite_option_is_shared_for_zip_and_github():

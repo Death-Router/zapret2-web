@@ -2067,6 +2067,7 @@
       importedLabel +
       ", пропущено " +
       data.skipped.length +
+      (data.foreign ? ` (из другого источника: ${data.foreign})` : "") +
       ", ошибок " +
       data.errors.length +
       ", ассетов: " +
@@ -2142,6 +2143,7 @@
     $("net-zip-import").disabled = value;
     $("net-github-import").disabled = value;
     $("net-overwrite").disabled = value;
+    $("net-allow-switch").disabled = value;
     document
       .querySelectorAll("#net-sources input[type=checkbox]")
       .forEach((box) => {
@@ -2151,13 +2153,21 @@
 
   function updateNetOverwriteHint() {
     const box = $("net-overwrite");
+    const switchBox = $("net-allow-switch");
     const hint = $("net-overwrite-hint");
     if (!box || !hint) return;
     const enabled = box.checked;
+    const allowSwitch = Boolean(switchBox && switchBox.checked);
     hint.classList.toggle("on", enabled);
-    hint.textContent = enabled
-      ? "обновляются только более новые версии; неизменённые и старые пропускаются"
-      : "существующие пресеты пропускаются, добавляются только новые";
+    if (!enabled) {
+      hint.textContent = "существующие пресеты пропускаются, добавляются только новые";
+    } else if (allowSwitch) {
+      hint.textContent =
+        "обновляются только более новые версии; смена источника разрешена";
+    } else {
+      hint.textContent =
+        "обновляются только более новые версии; пресеты из другого источника не заменяются";
+    }
   }
 
   function renderNetSources() {
@@ -2332,8 +2342,12 @@
       return;
     }
     const overwrite = $("net-overwrite").checked;
+    const allowSourceSwitch = $("net-allow-switch").checked;
     const modeNote = overwrite
-      ? "Изменённые пресеты будут обновлены, неизменённые пропущены."
+      ? "Изменённые пресеты будут обновлены, неизменённые пропущены." +
+        (allowSourceSwitch
+          ? "\nРазрешена замена пресетов, установленных из другого источника."
+          : "\nПресеты, установленные из другого источника, останутся без изменений.")
       : "Существующие пресеты будут пропущены, добавятся только новые.";
     if (
       !(await confirmDialog(
@@ -2352,6 +2366,7 @@
     progressLog(`Источников выбрано: ${sources.length}`);
     let updated = 0;
     let unchanged = 0;
+    let foreign = 0;
     let skipped = 0;
     let errors = 0;
     try {
@@ -2366,7 +2381,11 @@
         try {
           const data = await streamPresetTask(
             "/api/presets/sync/stream",
-            { source: source.id, overwrite },
+            {
+              source: source.id,
+              overwrite,
+              allow_source_switch: allowSourceSwitch,
+            },
             (event) => {
               if (event.stage === "import") {
                 if (typeof event.fraction === "number") {
@@ -2399,8 +2418,10 @@
           );
           updated += data.updated;
           unchanged += data.unchanged;
+          foreign += data.foreign || 0;
           skipped += data.skipped.length;
-          errors += data.errors.length;        } catch (error) {
+          errors += data.errors.length;
+        } catch (error) {
           errors += 1;
           progressLog(
             `${prefix} ${source.repo}: ошибка — ${error.message}`,
@@ -2411,15 +2432,20 @@
       await loadPresets(true);
       setProgress(100, "импорт завершён");
       progressLog(
-        `Итог: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}, ошибок ${errors}`,
+        `Итог: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}` +
+          (foreign ? ` (из другого источника ${foreign})` : "") +
+          `, ошибок ${errors}`,
         errors ? "pending" : "ok"
       );
       showToast(
-        `Обновление: обновлено ${updated}, без изменений ${unchanged}, ошибок ${errors}`,
+        `Обновление: обновлено ${updated}, без изменений ${unchanged}` +
+          (foreign ? `, других источников ${foreign}` : "") +
+          `, ошибок ${errors}`,
         errors ? "pending" : "ok"
       );
       setPresetToolbarStatus(
-        `обновление: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}, ошибок ${errors}`
+        `обновление: обновлено ${updated}, без изменений ${unchanged}, ` +
+          `пропущено ${skipped}, ошибок ${errors}`
       );
     } finally {
       setNetRunning(false);
@@ -2457,6 +2483,7 @@
     }
   });
   $("net-overwrite").addEventListener("change", updateNetOverwriteHint);
+  $("net-allow-switch").addEventListener("change", updateNetOverwriteHint);
   $("net-zip-import").addEventListener("click", () => {
     $("net-zip-file").click();
   });

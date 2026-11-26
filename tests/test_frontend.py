@@ -144,6 +144,17 @@ def test_overwrite_hint_explains_import_mode():
     assert "существующие пресеты пропускаются" in script
 
 
+def test_overwrite_option_is_shared_for_zip_and_github():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP_JS.read_text(encoding="utf-8")
+    assert html.count('id="net-overwrite"') == 1
+    position = html.index('id="net-overwrite"')
+    assert position < html.index("Импорт из ZIP")
+    assert position < html.index("Импорт с GitHub")
+    assert "/api/presets/import/stream" in script
+    assert "body instanceof FormData" in script
+
+
 def test_overlay_layers_keep_confirm_above_network_modal():
     css = STYLE_CSS.read_text(encoding="utf-8")
 

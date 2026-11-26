@@ -292,6 +292,11 @@
   <div class="dialog-card net-card">
     <h2 class="dialog-title" id="net-update-title">Обновление пресетов</h2>
 
+    <div class="net-options net-common">
+      <label class="check" id="net-overwrite-label" title="Действует и для ZIP, и для GitHub: без флажка существующие пресеты пропускаются; с флажком обновляются только более новые версии"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
+      <span class="overwrite-hint" id="net-overwrite-hint" aria-live="polite"></span>
+    </div>
+
     <section class="net-section">
       <div class="net-section-head">Импорт из ZIP</div>
       <p class="hint net-hint">Архив должен содержать папки <span class="mono">presets/</span>, <span class="mono">lua/</span>, <span class="mono">bin/</span>, <span class="mono">lists/</span>.</p>
@@ -302,10 +307,6 @@
     <section class="net-section">
       <div class="net-section-head">Импорт с GitHub</div>
       <div class="net-sources" id="net-sources">источники не загружены</div>
-      <div class="net-options">
-        <label class="check" id="net-overwrite-label" title="Без флажка существующие пресеты пропускаются; с флажком обновляются только изменённые"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
-        <span class="overwrite-hint" id="net-overwrite-hint" aria-live="polite"></span>
-      </div>
       <button class="btn small apply" id="net-github-import">⬇ Импортировать выбранные</button>
     </section>
 

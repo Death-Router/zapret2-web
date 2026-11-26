@@ -816,6 +816,13 @@
     border-radius: 12px;
     background: rgba(255, 255, 255, .01);
   }
+  .net-common {
+    margin-top: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
   .net-section-head {
     font-size: 11px;
     text-transform: uppercase;

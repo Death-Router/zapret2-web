@@ -1000,6 +1000,24 @@ def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
     )
 
 
+@app.post("/api/presets/import/stream")
+async def preset_import_stream(
+    file: UploadFile = File(...), overwrite: bool = Form(False)
+) -> StreamingResponse:
+    """Импорт ZIP с потоковой отдачей подзадач (NDJSON)."""
+    try:
+        data = await read_upload(file, MAX_ZIP_BYTES)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Не удалось прочитать ZIP: {exc}"
+        ) from exc
+    return _stream_preset_task(
+        lambda emit: import_zip(
+            data, overwrite, _validate_import_preset, progress=emit
+        )
+    )
+
+
 @app.post("/api/presets/sync/stream")
 def preset_sync_stream(payload: PresetSyncPayload) -> StreamingResponse:
     """Импорт источника с потоковой отдачей подзадач (NDJSON)."""

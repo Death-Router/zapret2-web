@@ -312,6 +312,19 @@ def test_sync_emits_import_subtasks(monkeypatch):
     assert fractions[-1] == 1.0
 
 
+def test_import_zip_emits_progress():
+    files = {"presets/chk-zipprog.txt": b"--name=z1\n"}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, payload in files.items():
+            archive.writestr(name, payload)
+    events: list[dict] = []
+    presets.import_zip(buffer.getvalue(), overwrite=True, progress=events.append)
+    stages = [event["stage"] for event in events]
+    assert "import" in stages
+    assert stages[-1] == "done"
+
+
 def test_preset_version_parsing_and_comparison():
     version = presets._preset_version(
         "# Preset: x\n# Created: 2026-01-01T00:00:00\n"

@@ -2202,13 +2202,15 @@
   }
 
   async function streamPresetTask(path, body, onProgress) {
-    const headers = { "Content-Type": "application/json" };
+    const headers = {};
     if (authOverride) headers.Authorization = authOverride;
+    const isForm = body instanceof FormData;
+    if (!isForm) headers["Content-Type"] = "application/json";
     const response = await fetch(path, {
       method: "POST",
       cache: "no-store",
       headers,
-      body: JSON.stringify(body),
+      body: isForm ? body : JSON.stringify(body),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
@@ -2268,23 +2270,33 @@
 
     resetNetProgress();
     setNetRunning(true);
-    setProgress(undefined, `импорт ZIP: ${file.name}`);
+    setProgress(undefined, `ZIP: ${file.name}`);
     progressLog(`ZIP: импорт ${file.name}…`, "run");
     try {
       const form = new FormData();
       form.append("file", file);
       form.append("overwrite", overwrite ? "true" : "false");
-      const data = await api("/api/presets/import", {
-        method: "POST",
-        body: form,
-      });
+      const data = await streamPresetTask(
+        "/api/presets/import/stream",
+        form,
+        (event) => {
+          if (event.message) {
+            progressLog(
+              `ZIP: ${event.message}`,
+              event.stage === "done" ? "ok" : "run"
+            );
+          }
+          if (typeof event.fraction === "number") {
+            setProgress(
+              event.fraction * 100,
+              `ZIP: ${event.message || "импорт…"}`
+            );
+          }
+        }
+      );
       await loadPresets(true);
       applyPresetImportResult(data, `Импорт ZIP (${file.name})`);
       setProgress(100, "импорт завершён");
-      progressLog(
-        `ZIP: импортировано ${data.imported.length}, пропущено ${data.skipped.length}, ошибок ${data.errors.length}`,
-        data.errors.length ? "pending" : "ok"
-      );
     } catch (error) {
       setPresetToolbarStatus("ошибка: " + error.message);
       progressLog(`ZIP: ошибка — ${error.message}`, "err");

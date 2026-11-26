@@ -1004,6 +1004,7 @@ def import_tree(
     used: set[str] = set()
     written: set[str] = set()
     names: set[str] = set()
+    unchanged_count = 0
     total = len(presets)
     _notify(progress, "import", f"импорт пресетов (0/{total})", 0.0, 0, total)
 
@@ -1028,22 +1029,50 @@ def import_tree(
             used.update(result.pop("assets_used", []))
             written.update(result.pop("assets_written", []))
             imported.append(result)
+            if result.get("unchanged"):
+                unchanged_count += 1
+            else:
+                _notify(
+                    progress,
+                    "updated",
+                    f"обновлён: {name}",
+                    None,
+                    index + 1,
+                    total,
+                )
         except PresetError as exc:
             message = str(exc)
             if "уже существует" in message or "старее" in message:
                 skipped.append({"preset": base, "reason": message})
+                _notify(
+                    progress,
+                    "skipped",
+                    f"пропущен: {base} — {message}",
+                    None,
+                    index + 1,
+                    total,
+                )
             else:
                 errors.append({"preset": base, "error": message})
+                _notify(
+                    progress,
+                    "error",
+                    f"ошибка: {base} — {message}",
+                    None,
+                    index + 1,
+                    total,
+                )
 
+    updated = len(imported) - unchanged_count
+    older_skipped = sum(
+        1 for item in skipped if "старее" in item.get("reason", "")
+    )
     _notify(
         progress,
         "done",
-        f"импортировано {len(imported)}, пропущено {len(skipped)}"
-        + (
-            f" (старее {sum(1 for item in skipped if 'старее' in item.get('reason', ''))})"
-            if any("старее" in item.get("reason", "") for item in skipped)
-            else ""
-        )
+        f"обновлено {updated}, без изменений {unchanged_count}, "
+        f"пропущено {len(skipped)}"
+        + (f" (старее {older_skipped})" if older_skipped else "")
         + f", ошибок {len(errors)}",
         1.0,
         total,
@@ -1051,6 +1080,8 @@ def import_tree(
     )
     return {
         "imported": imported,
+        "updated": updated,
+        "unchanged": unchanged_count,
         "skipped": skipped,
         "errors": errors,
         "assets_used": len(used),

@@ -325,6 +325,25 @@ def test_import_zip_emits_progress():
     assert stages[-1] == "done"
 
 
+def test_repeat_sync_does_not_rewrite_unchanged_presets(monkeypatch):
+    source = "zapret2-youtube-discord"
+    files = {"presets/chk-idem.txt": b"# BuiltinVersion: 1.0\n--name=x\n"}
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
+    )
+    path = presets.preset_path("chk-idem")
+
+    first = presets.sync_remote_presets(source, overwrite=True)
+    assert first["updated"] == 1
+    assert first["unchanged"] == 0
+    mtime = path.stat().st_mtime_ns
+
+    second = presets.sync_remote_presets(source, overwrite=True)
+    assert second["updated"] == 0
+    assert second["unchanged"] == 1
+    assert path.stat().st_mtime_ns == mtime
+
+
 def test_preset_version_parsing_and_comparison():
     version = presets._preset_version(
         "# Preset: x\n# Created: 2026-01-01T00:00:00\n"

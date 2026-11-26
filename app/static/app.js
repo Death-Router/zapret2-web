@@ -2280,10 +2280,25 @@
         "/api/presets/import/stream",
         form,
         (event) => {
+          if (event.stage === "import") {
+            if (typeof event.fraction === "number") {
+              setProgress(
+                event.fraction * 100,
+                `ZIP: ${event.message || "импорт…"}`
+              );
+            }
+            return;
+          }
           if (event.message) {
             progressLog(
               `ZIP: ${event.message}`,
-              event.stage === "done" ? "ok" : "run"
+              event.stage === "done"
+                ? "ok"
+                : event.stage === "error"
+                  ? "err"
+                  : event.stage === "skipped"
+                    ? "pending"
+                    : "ok"
             );
           }
           if (typeof event.fraction === "number") {
@@ -2335,7 +2350,8 @@
     resetNetProgress();
     setNetRunning(true);
     progressLog(`Источников выбрано: ${sources.length}`);
-    let imported = 0;
+    let updated = 0;
+    let unchanged = 0;
     let skipped = 0;
     let errors = 0;
     try {
@@ -2352,10 +2368,25 @@
             "/api/presets/sync/stream",
             { source: source.id, overwrite },
             (event) => {
+              if (event.stage === "import") {
+                if (typeof event.fraction === "number") {
+                  setProgress(
+                    ((index + event.fraction) / sources.length) * 100,
+                    `${source.repo}: ${event.message || "импорт…"}`
+                  );
+                }
+                return;
+              }
               if (event.message) {
                 progressLog(
                   `${prefix} ${event.message}`,
-                  event.stage === "done" ? "ok" : "run"
+                  event.stage === "done"
+                    ? "ok"
+                    : event.stage === "error"
+                      ? "err"
+                      : event.stage === "skipped"
+                        ? "pending"
+                        : "ok"
                 );
               }
               if (typeof event.fraction === "number") {
@@ -2366,10 +2397,10 @@
               }
             }
           );
-          imported += data.imported.length;
+          updated += data.updated;
+          unchanged += data.unchanged;
           skipped += data.skipped.length;
-          errors += data.errors.length;
-        } catch (error) {
+          errors += data.errors.length;        } catch (error) {
           errors += 1;
           progressLog(
             `${prefix} ${source.repo}: ошибка — ${error.message}`,
@@ -2380,15 +2411,15 @@
       await loadPresets(true);
       setProgress(100, "импорт завершён");
       progressLog(
-        `Итог: импортировано ${imported}, пропущено ${skipped}, ошибок ${errors}`,
+        `Итог: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}, ошибок ${errors}`,
         errors ? "pending" : "ok"
       );
       showToast(
-        `Обновление из сети: импортировано ${imported}, ошибок ${errors}`,
+        `Обновление: обновлено ${updated}, без изменений ${unchanged}, ошибок ${errors}`,
         errors ? "pending" : "ok"
       );
       setPresetToolbarStatus(
-        `обновление из сети: импортировано ${imported}, пропущено ${skipped}, ошибок ${errors}`
+        `обновление: обновлено ${updated}, без изменений ${unchanged}, пропущено ${skipped}, ошибок ${errors}`
       );
     } finally {
       setNetRunning(false);

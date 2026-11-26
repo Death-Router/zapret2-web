@@ -865,13 +865,23 @@ def _import_one(
                 except OSError:
                     same = False
                 if not same:
+                    digest = _sha256(source_data)
                     target = _safe_asset_target(
                         ref["kind"],
                         ref["rel"],
-                        conflict_digest=_sha256(source_data)[:16],
+                        conflict_digest=digest[:16],
                     )
-                    pending_writes.append((target, source_data))
-                    written.add(str(target))
+                    already_written = False
+                    if target.exists():
+                        try:
+                            already_written = (
+                                _sha256(target.read_bytes()) == digest
+                            )
+                        except OSError:
+                            already_written = False
+                    if not already_written:
+                        pending_writes.append((target, source_data))
+                        written.add(str(target))
             else:
                 pending_writes.append((target, source_data))
                 written.add(str(target))

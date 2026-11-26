@@ -645,9 +645,14 @@ def _classify_files(
             rel = "/".join(parts[index + 1 :])
             if rel.lower().endswith(".txt"):
                 try:
-                    presets[rel] = data.decode("utf-8")
+                    text = data.decode("utf-8")
                 except UnicodeDecodeError as exc:
                     raise PresetError(f"Пресет {rel} не в UTF-8") from exc
+                # Path.read_text() нормализует CRLF->LF; исходник тоже приводим
+                # к LF, иначе сравнение «изменился ли» всегда даёт True.
+                presets[rel] = (
+                    text.replace("\r\n", "\n").replace("\r", "\n")
+                )
             continue
 
         for kind in KINDS:

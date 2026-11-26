@@ -368,6 +368,27 @@ def test_repeat_sync_with_conflicting_asset_is_idempotent(monkeypatch):
     assert second["assets_copied"] == 0
 
 
+def test_repeat_sync_with_crlf_source_is_idempotent(monkeypatch):
+    source = "zapret2-youtube-discord"
+    files = {
+        "presets/chk-crlf.txt": b"# BuiltinVersion: 1.0\r\n--name=crlf\r\n"
+    }
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
+    )
+    path = presets.preset_path("chk-crlf")
+
+    first = presets.sync_remote_presets(source, overwrite=True)
+    assert first["updated"] == 1
+    assert "\r" not in path.read_text(encoding="utf-8")
+    mtime = path.stat().st_mtime_ns
+
+    second = presets.sync_remote_presets(source, overwrite=True)
+    assert second["updated"] == 0
+    assert second["unchanged"] == 1
+    assert path.stat().st_mtime_ns == mtime
+
+
 def test_preset_version_parsing_and_comparison():
     version = presets._preset_version(
         "# Preset: x\n# Created: 2026-01-01T00:00:00\n"

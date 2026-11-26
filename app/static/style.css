@@ -804,6 +804,39 @@
 
   /* --- прогресс длительных операций ---------------------------------------- */
   .progress-card { max-width: 620px; }
+  .net-card { max-width: 720px; max-height: 92vh; overflow-y: auto; }
+  .net-section {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, .01);
+  }
+  .net-section-head {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .8px;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+  .net-hint { margin: 0 0 10px; }
+  .net-sources {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  @media (min-width: 620px) {
+    .net-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .net-source { align-items: flex-start; line-height: 1.4; }
+  .net-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
   .progress-track {
     height: 9px;
     margin-top: 14px;

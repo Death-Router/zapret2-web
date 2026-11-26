@@ -1844,20 +1844,8 @@
     try {
       const data = await api("/api/presets");
       presetData = data;
-      if (Array.isArray(data.sources) && data.sources.length && $("preset-source")) {
-        const select = $("preset-source");
-        const prev = select.value;
-        select.innerHTML = "";
-        makeOption(select, "all", "Проверить все источники");
-        for (const src of data.sources) {
-          makeOption(select, src.id, src.name);
-        }
-        if (prev && (prev === "all" || data.sources.some((s) => s.id === prev))) {
-          select.value = prev;
-        } else {
-          select.value = "all";
-        }
-        updatePresetSourceHint();
+      if (Array.isArray(data.sources) && data.sources.length) {
+        renderNetSources();
       }
       presetView = "list";
       presetPreview = null;
@@ -2068,32 +2056,6 @@
     }
   }
 
-  async function importPresetZip(file) {
-    if (presetBusy) return;
-    presetBusy = true;
-    setPresetToolbarStatus("импорт " + file.name + "…");
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append(
-        "overwrite",
-        $("preset-overwrite").checked ? "true" : "false"
-      );
-      const data = await api("/api/presets/import", {
-        method: "POST",
-        body: form,
-      });
-      await loadPresets(true);
-      applyPresetImportResult(data, "Импорт ZIP (" + file.name + ")");
-    } catch (error) {
-      setPresetToolbarStatus("ошибка: " + error.message);
-      log("Импорт пресетов: " + error.message, "err");
-    } finally {
-      presetBusy = false;
-      $("preset-file").value = "";
-    }
-  }
-
   function applyPresetImportResult(data, label) {
     const updatedCount = data.imported.filter((item) => !item.unchanged).length;
     const unchangedCount = data.imported.length - updatedCount;
@@ -2128,20 +2090,17 @@
     }
   }
 
-  // --- прогресс длительных операций ---------------------------------
+  // --- обновление пресетов из сети -----------------------------------
 
-  let progressRunning = false;
+  let netRunning = false;
+  const netSelected = new Set();
 
-  function openProgressDialog(title) {
-    $("progress-title").textContent = title;
+  function resetNetProgress() {
     $("progress-bar").style.width = "0%";
     $("progress-bar").classList.remove("indeterminate");
     $("progress-track").setAttribute("aria-valuenow", "0");
-    $("progress-meta").textContent = "подготовка…";
+    $("progress-meta").textContent = "готово к работе";
     $("progress-steps").innerHTML = "";
-    $("progress-close").disabled = true;
-    progressRunning = true;
-    $("progress-overlay").classList.remove("hidden");
   }
 
   function setProgress(percent, label) {
@@ -2177,57 +2136,85 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  function finishProgressDialog() {
-    progressRunning = false;
-    $("progress-close").disabled = false;
+  function setNetRunning(value) {
+    netRunning = value;
+    $("progress-close").disabled = value;
+    $("net-zip-import").disabled = value;
+    $("net-github-import").disabled = value;
+    $("net-overwrite").disabled = value;
+    document
+      .querySelectorAll("#net-sources input[type=checkbox]")
+      .forEach((box) => {
+        box.disabled = value;
+      });
   }
 
-  function closeProgressDialog() {
-    if (progressRunning) return;
-    $("progress-overlay").classList.add("hidden");
+  function updateNetOverwriteHint() {
+    const box = $("net-overwrite");
+    const hint = $("net-overwrite-hint");
+    if (!box || !hint) return;
+    const enabled = box.checked;
+    hint.classList.toggle("on", enabled);
+    hint.textContent = enabled
+      ? "обновляются только изменённые пресеты, неизменённые пропускаются"
+      : "существующие пресеты пропускаются, добавляются только новые";
   }
 
-  $("progress-close").addEventListener("click", closeProgressDialog);
-  $("progress-overlay").addEventListener("click", (event) => {
-    if (event.target === $("progress-overlay")) closeProgressDialog();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      !$("progress-overlay").classList.contains("hidden")
-    ) {
-      event.stopImmediatePropagation();
-      closeProgressDialog();
+  function renderNetSources() {
+    const host = $("net-sources");
+    if (!host) return;
+    const sources = presetData.sources || [];
+    host.innerHTML = "";
+    if (!sources.length) {
+      host.textContent = "источники не загружены";
+      return;
     }
-  });
-
-  function updatePresetSourceHint() {
-    const select = $("preset-source");
-    const button = $("btn-preset-sync");
-    if (!select || !button) return;
-    const all = select.value === "all";
-    button.textContent = all ? "⟳ Проверить все" : "⟳ С GitHub";
-    button.title = all
-      ? "Скачать и сравнить все источники, ничего не импортируя"
-      : "Скачать и импортировать пресеты из выбранного источника";
+    for (const source of sources) {
+      const label = document.createElement("label");
+      label.className = "check net-source";
+      label.title = source.description || source.repo;
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = source.id;
+      box.checked = netSelected.has(source.id);
+      box.addEventListener("change", () => {
+        if (box.checked) netSelected.add(source.id);
+        else netSelected.delete(source.id);
+      });
+      const text = document.createElement("span");
+      text.textContent = source.name;
+      label.append(box, text);
+      host.append(label);
+    }
   }
 
-  async function streamCheckSource(sourceId, onProgress) {
+  function openNetDialog() {
+    renderNetSources();
+    setNetRunning(false);
+    updateNetOverwriteHint();
+    $("net-update-overlay").classList.remove("hidden");
+    $("net-zip-import").focus();
+  }
+
+  function closeNetDialog() {
+    if (netRunning) return;
+    $("net-update-overlay").classList.add("hidden");
+  }
+
+  async function streamPresetTask(path, body, onProgress) {
     const headers = { "Content-Type": "application/json" };
     if (authOverride) headers.Authorization = authOverride;
-    const response = await fetch("/api/presets/check/stream", {
+    const response = await fetch(path, {
       method: "POST",
       cache: "no-store",
       headers,
-      body: JSON.stringify({ source: sourceId }),
+      body: JSON.stringify(body),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.detail || "HTTP " + response.status);
     }
-    if (!response.body) {
-      throw new Error("Потоковый ответ недоступен");
-    }
+    if (!response.body) throw new Error("Потоковый ответ недоступен");
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -2256,157 +2243,147 @@
     }
     buffer += decoder.decode();
     if (buffer.trim()) handleLine(buffer);
-
     if (failure) throw new Error(failure);
-    if (!result) throw new Error("Проверка завершилась без результата");
+    if (!result) throw new Error("Задача завершилась без результата");
     return result;
   }
 
-  async function checkAllPresetSources() {
-    if (presetBusy) return;
-    const sources = presetData.sources || [];
-    if (!sources.length) {
-      showToast("Список источников пуст", "err");
+  async function importNetZip(file) {
+    if (netRunning) return;
+    const overwrite = $("net-overwrite").checked;
+    const modeNote = overwrite
+      ? "Изменённые пресеты будут обновлены."
+      : "Существующие пресеты будут пропущены.";
+    if (
+      !(await confirmDialog(
+        `Импортировать ZIP «${file.name}»?\n\n` +
+          "Нужны папки presets/, lua/, bin/, lists/.\n" +
+          modeNote,
+        { title: "Импорт ZIP", okLabel: "Импортировать" }
+      ))
+    ) {
+      $("net-zip-file").value = "";
       return;
     }
 
-    presetBusy = true;
-    $("btn-preset-sync").disabled = true;
-    openProgressDialog("Проверка источников");
-    progressLog(`Источников к проверке: ${sources.length}`);
-    let totalNew = 0;
-    let totalChanged = 0;
-    let problems = 0;
-
+    resetNetProgress();
+    setNetRunning(true);
+    setProgress(undefined, `импорт ZIP: ${file.name}`);
+    progressLog(`ZIP: импорт ${file.name}…`, "run");
     try {
-      for (let index = 0; index < sources.length; index += 1) {
-        const source = sources[index];
-        const prefix = `${index + 1}/${sources.length}`;
-        setProgress(
-          (index / sources.length) * 100,
-          `проверка ${prefix}: ${source.repo}`
-        );
-        progressLog(`${prefix} ${source.repo}`, "run");
-        try {
-          const data = await streamCheckSource(source.id, (event) => {
-            if (event.message) {
-              progressLog(
-                `${prefix} ${event.message}`,
-                event.stage === "done" ? "ok" : "run"
-              );
-            }
-            if (typeof event.fraction === "number") {
-              const overall =
-                ((index + event.fraction) / sources.length) * 100;
-              setProgress(
-                overall,
-                `${source.repo}: ${event.message || "проверка…"}`
-              );
-            }
-          });
-          totalNew += data.new;
-          totalChanged += data.changed;
-          problems += data.errors;
-          const unknownNote = data.unknown
-            ? `, без хеша ${data.unknown} (импортированы ранее, будут обновлены при перезаписи)`
-            : "";
-          progressLog(
-            `${prefix} ${source.repo}: пресетов ${data.presets}, новых ${data.new}, ` +
-              `изменённых ${data.changed}, без изменений ${data.unchanged}` +
-              unknownNote +
-              (data.errors ? `, ошибок ${data.errors}` : ""),
-            data.errors ? "pending" : "ok"
-          );
-        } catch (error) {
-          problems += 1;
-          progressLog(`${prefix} ${source.repo}: ошибка — ${error.message}`, "err");
-        }
-      }
-      setProgress(100, "проверка завершена");
+      const form = new FormData();
+      form.append("file", file);
+      form.append("overwrite", overwrite ? "true" : "false");
+      const data = await api("/api/presets/import", {
+        method: "POST",
+        body: form,
+      });
+      await loadPresets(true);
+      applyPresetImportResult(data, `Импорт ZIP (${file.name})`);
+      setProgress(100, "импорт завершён");
       progressLog(
-        `Итог: новых ${totalNew}, изменённых ${totalChanged}, проблем ${problems}. ` +
-          "Выберите источник в списке и нажмите «С GitHub», чтобы импортировать.",
-        totalNew || totalChanged ? "ok" : "info"
+        `ZIP: импортировано ${data.imported.length}, пропущено ${data.skipped.length}, ошибок ${data.errors.length}`,
+        data.errors.length ? "pending" : "ok"
       );
+    } catch (error) {
+      setPresetToolbarStatus("ошибка: " + error.message);
+      progressLog(`ZIP: ошибка — ${error.message}`, "err");
+      showToast("Ошибка импорта ZIP: " + error.message, "err");
     } finally {
-      presetBusy = false;
-      $("btn-preset-sync").disabled = false;
-      finishProgressDialog();
+      setNetRunning(false);
+      $("net-zip-file").value = "";
     }
   }
 
-  async function syncPresetSource() {
-    if (presetBusy) return;
-    const select = $("preset-source");
-    const sourceId = select ? select.value : "zapretgui";
-    const sources = presetData.sources || [];
-    const meta = sources.find((s) => s.id === sourceId) || {
-      id: sourceId,
-      name: select ? select.options[select.selectedIndex]?.text : sourceId,
-      repo: sourceId,
-      description: "",
-    };
-    const overwrite = $("preset-overwrite").checked;
+  async function importNetGithub() {
+    if (netRunning) return;
+    const sources = (presetData.sources || []).filter((source) =>
+      netSelected.has(source.id)
+    );
+    if (!sources.length) {
+      showToast("Выберите хотя бы один источник", "err");
+      return;
+    }
+    const overwrite = $("net-overwrite").checked;
     const modeNote = overwrite
-      ? "Существующие пресеты с изменённым содержимым будут обновлены."
-      : "Существующие пресеты будут пропущены (добавятся только новые).";
+      ? "Изменённые пресеты будут обновлены, неизменённые пропущены."
+      : "Существующие пресеты будут пропущены, добавятся только новые.";
     if (
       !(await confirmDialog(
-        `Скачать и импортировать пресеты из GitHub-репозитория ${meta.repo}?\n\n` +
-          (meta.description ? meta.description + "\n\n" : "") +
+        `Импортировать пресеты из выбранных источников (${sources.length})?\n\n` +
+          sources.map((source) => "• " + source.repo).join("\n") +
+          "\n\n" +
           modeNote,
-        { title: "Синхронизация с GitHub", okLabel: "Скачать" }
+        { title: "Импорт с GitHub", okLabel: "Импортировать" }
       ))
     ) {
       return;
     }
 
-    presetBusy = true;
-    $("btn-preset-sync").disabled = true;
-    openProgressDialog("Синхронизация с GitHub");
-    setProgress(null, `скачивание и импорт: ${meta.repo}`);
-    progressLog(`${meta.repo}: скачивание архива и проверка пресетов…`, "run");
-    setPresetStatus("синхронизация…");
+    resetNetProgress();
+    setNetRunning(true);
+    progressLog(`Источников выбрано: ${sources.length}`);
+    let imported = 0;
+    let skipped = 0;
+    let errors = 0;
     try {
-      const data = await api("/api/presets/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: sourceId, overwrite }),
-      });
+      for (let index = 0; index < sources.length; index += 1) {
+        const source = sources[index];
+        const prefix = `${index + 1}/${sources.length}`;
+        progressLog(`${prefix} ${source.repo}`, "run");
+        setProgress(
+          (index / sources.length) * 100,
+          `импорт ${prefix}: ${source.repo}`
+        );
+        try {
+          const data = await streamPresetTask(
+            "/api/presets/sync/stream",
+            { source: source.id, overwrite },
+            (event) => {
+              if (event.message) {
+                progressLog(
+                  `${prefix} ${event.message}`,
+                  event.stage === "done" ? "ok" : "run"
+                );
+              }
+              if (typeof event.fraction === "number") {
+                setProgress(
+                  ((index + event.fraction) / sources.length) * 100,
+                  `${source.repo}: ${event.message || "импорт…"}`
+                );
+              }
+            }
+          );
+          imported += data.imported.length;
+          skipped += data.skipped.length;
+          errors += data.errors.length;
+        } catch (error) {
+          errors += 1;
+          progressLog(
+            `${prefix} ${source.repo}: ошибка — ${error.message}`,
+            "err"
+          );
+        }
+      }
       await loadPresets(true);
-      applyPresetImportResult(data, `GitHub (${meta.repo})`);
       setProgress(100, "импорт завершён");
       progressLog(
-        `${meta.repo}: импортировано ${data.imported.length}, пропущено ` +
-          `${data.skipped.length}, ошибок ${data.errors.length}`,
-        data.errors.length ? "pending" : "ok"
+        `Итог: импортировано ${imported}, пропущено ${skipped}, ошибок ${errors}`,
+        errors ? "pending" : "ok"
       );
-    } catch (error) {
-      setPresetStatus("ошибка: " + error.message);
-      progressLog(`${meta.repo}: ошибка — ${error.message}`, "err");
-      showToast("Ошибка синхронизации: " + error.message, "err");
-      log("Синхронизация пресетов: " + error.message, "err");
+      showToast(
+        `Обновление из сети: импортировано ${imported}, ошибок ${errors}`,
+        errors ? "pending" : "ok"
+      );
+      setPresetToolbarStatus(
+        `обновление из сети: импортировано ${imported}, пропущено ${skipped}, ошибок ${errors}`
+      );
     } finally {
-      presetBusy = false;
-      $("btn-preset-sync").disabled = false;
-      finishProgressDialog();
+      setNetRunning(false);
     }
   }
 
-  function updateOverwriteHint() {
-    const box = $("preset-overwrite");
-    const hint = $("preset-overwrite-hint");
-    if (!box || !hint) return;
-    const enabled = box.checked;
-    hint.classList.toggle("on", enabled);
-    hint.textContent = enabled
-      ? "обновляются только изменённые пресеты, неизменённые пропускаются"
-      : "существующие пресеты пропускаются, добавляются только новые";
-  }
-
   $("btn-open-presets").addEventListener("click", openPresetModal);
-  $("preset-overwrite").addEventListener("change", updateOverwriteHint);
-  updateOverwriteHint();
   $("btn-preset-close").addEventListener("click", closePresetModal);
   $("btn-preset-close-foot").addEventListener("click", closePresetModal);
   $("btn-preset-reload").addEventListener("click", async () => {
@@ -2422,32 +2399,31 @@
     }
     await loadPresets();
   });
-  $("preset-source").addEventListener("change", updatePresetSourceHint);
-  updatePresetSourceHint();
-  $("btn-preset-sync").addEventListener("click", () => {
-    if ($("preset-source").value === "all") checkAllPresetSources();
-    else syncPresetSource();
+  $("btn-net-update").addEventListener("click", openNetDialog);
+  $("progress-close").addEventListener("click", closeNetDialog);
+  $("net-update-overlay").addEventListener("click", (event) => {
+    if (event.target === $("net-update-overlay")) closeNetDialog();
   });
-  $("btn-preset-import").addEventListener("click", async () => {
+  document.addEventListener("keydown", (event) => {
     if (
-      !(await confirmDialog(
-        "ZIP должен содержать корневые папки:\n\n" +
-          "presets/ — пресеты (*.txt)\n" +
-          "lua/ — Lua-файлы\n" +
-          "bin/ — бинарные ассеты\n" +
-          "lists/ — hostlist/ipset\n\n" +
-          "Продолжить выбор ZIP?",
-        { title: "Импорт ZIP", okLabel: "Выбрать файл" }
-      ))
+      event.key === "Escape" &&
+      !$("net-update-overlay").classList.contains("hidden")
     ) {
-      return;
+      event.stopImmediatePropagation();
+      closeNetDialog();
     }
-    $("preset-file").click();
   });
-  $("preset-file").addEventListener("change", (event) => {
+  $("net-overwrite").addEventListener("change", updateNetOverwriteHint);
+  $("net-zip-import").addEventListener("click", () => {
+    $("net-zip-file").click();
+  });
+  $("net-zip-file").addEventListener("change", (event) => {
     const file = event.target.files && event.target.files[0];
-    if (file) importPresetZip(file);
+    if (file) importNetZip(file);
   });
+  $("net-github-import").addEventListener("click", importNetGithub);
+  updateNetOverwriteHint();
+
   $("preset-search").addEventListener("input", (event) => {
     presetFilter = event.target.value;
     if (presetView === "list") renderPresetList();

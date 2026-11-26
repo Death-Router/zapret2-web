@@ -172,21 +172,8 @@
 
     <div class="strategy-toolbar" id="preset-toolbar">
       <input type="search" id="preset-search" placeholder="Поиск пресета…" />
-      <label class="check" id="preset-overwrite-label" title="Без флажка существующие пресеты пропускаются; с флажком обновляются только изменённые"><input type="checkbox" id="preset-overwrite" /> перезаписывать</label>
-      <span class="overwrite-hint" id="preset-overwrite-hint" aria-live="polite"></span>
-      <label class="field">GitHub
-        <select id="preset-source">
-          <option value="all" selected>Проверить все источники</option>
-          <option value="zapretgui">Zapret2 GUI (140 пресетов)</option>
-          <option value="magisk-zapret2">Magisk Zapret2 (98 + lua/bin/lists)</option>
-          <option value="zui">ZUI (82 + lua/bin/lists)</option>
-          <option value="zapret2-youtube-discord">Zapret2 YT/Discord (70 + lua/bin/lists)</option>
-        </select>
-      </label>
-      <button class="btn small" id="btn-preset-sync" title="Скачать и импортировать пресеты из выбранного GitHub-репозитория">⟳ С GitHub</button>
-      <button class="btn small" id="btn-preset-import" title="ZIP должен содержать папки presets/, lua/, bin/, lists/">⬆ Импорт ZIP</button>
-      <input type="file" id="preset-file" accept=".zip,application/zip" hidden />
-      <span class="hint" id="preset-toolbar-status">ZIP: presets/, lua/, bin/, lists/</span>
+      <button class="btn small apply" id="btn-net-update" title="Импорт пресетов из ZIP или с GitHub">⟳ Обновление пресетов из сети</button>
+      <span class="hint" id="preset-toolbar-status"></span>
     </div>
 
     <div class="view-body" id="preset-body">загрузка…</div>
@@ -301,16 +288,35 @@
   </form>
 </div>
 
-<div class="overlay hidden" id="progress-overlay" role="dialog" aria-modal="true" aria-labelledby="progress-title">
-  <div class="dialog-card progress-card">
-    <h2 class="dialog-title" id="progress-title">Проверка источников</h2>
-    <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="progress-title">
+<div class="overlay hidden" id="net-update-overlay" role="dialog" aria-modal="true" aria-labelledby="net-update-title">
+  <div class="dialog-card net-card">
+    <h2 class="dialog-title" id="net-update-title">Обновление пресетов из сети</h2>
+
+    <section class="net-section">
+      <div class="net-section-head">Импорт из ZIP</div>
+      <p class="hint net-hint">Архив должен содержать папки <span class="mono">presets/</span>, <span class="mono">lua/</span>, <span class="mono">bin/</span>, <span class="mono">lists/</span>.</p>
+      <button class="btn small" id="net-zip-import">⬆ Импорт ZIP</button>
+      <input type="file" id="net-zip-file" accept=".zip,application/zip" hidden />
+    </section>
+
+    <section class="net-section">
+      <div class="net-section-head">Импорт с GitHub</div>
+      <div class="net-sources" id="net-sources">источники не загружены</div>
+      <div class="net-options">
+        <label class="check" id="net-overwrite-label" title="Без флажка существующие пресеты пропускаются; с флажком обновляются только изменённые"><input type="checkbox" id="net-overwrite" /> перезаписывать</label>
+        <span class="overwrite-hint" id="net-overwrite-hint" aria-live="polite"></span>
+      </div>
+      <button class="btn small apply" id="net-github-import">⬇ Импортировать выбранные</button>
+    </section>
+
+    <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="net-update-title">
       <div class="progress-bar" id="progress-bar"></div>
     </div>
-    <div class="progress-meta" id="progress-meta">подготовка…</div>
-    <div class="progress-steps" id="progress-steps" aria-live="polite"></div>
+    <div class="progress-meta" id="progress-meta">готово к работе</div>
+    <div class="progress-steps" id="progress-steps" aria-live="polite"><div class="empty">журнал пуст</div></div>
+
     <div class="dialog-actions">
-      <button class="btn" id="progress-close" disabled>Закрыть</button>
+      <button class="btn" id="progress-close">Закрыть</button>
     </div>
   </div>
 </div>

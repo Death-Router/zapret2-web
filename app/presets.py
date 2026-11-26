@@ -906,6 +906,7 @@ def import_tree(
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
     origin: str = "",
+    progress: Callable[[dict], None] | None = None,
 ) -> dict:
     if not files:
         raise PresetError("Не передано ни одного файла")
@@ -926,9 +927,21 @@ def import_tree(
     used: set[str] = set()
     written: set[str] = set()
     names: set[str] = set()
+    total = len(presets)
+    _notify(progress, "import", f"импорт пресетов (0/{total})", 0.0, 0, total)
 
-    for rel, text in sorted(presets.items(), key=lambda item: item[0].lower()):
+    for index, (rel, text) in enumerate(
+        sorted(presets.items(), key=lambda item: item[0].lower())
+    ):
         base = PurePosixPath(rel).stem.strip() or "preset"
+        _notify(
+            progress,
+            "import",
+            f"импорт {index + 1}/{total}: {base}",
+            (index + 1) / max(1, total),
+            index + 1,
+            total,
+        )
         try:
             name = _unique_name(_safe_name(base), names)
             names.add(name)
@@ -945,6 +958,15 @@ def import_tree(
             else:
                 errors.append({"preset": base, "error": message})
 
+    _notify(
+        progress,
+        "done",
+        f"импортировано {len(imported)}, пропущено {len(skipped)}, "
+        f"ошибок {len(errors)}",
+        1.0,
+        total,
+        total,
+    )
     return {
         "imported": imported,
         "skipped": skipped,
@@ -958,9 +980,13 @@ def import_zip(
     data: bytes,
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
+    progress: Callable[[dict], None] | None = None,
 ) -> dict:
     return import_tree(
-        _read_zip_files(data), overwrite, validator=validator
+        _read_zip_files(data),
+        overwrite,
+        validator=validator,
+        progress=progress,
     )
 
 
@@ -1282,17 +1308,38 @@ def sync_remote_presets(
     source_id: str,
     overwrite: bool = False,
     validator: Callable[[str, str], None] | None = None,
+    progress: Callable[[dict], None] | None = None,
 ) -> dict:
     source = REMOTE_SOURCES.get((source_id or "").strip())
     if source is None:
         raise PresetError(f"Неизвестный источник пресетов: {source_id!r}")
+
+    _notify(progress, "download", f"скачивание {source['repo']}…", 0.02)
     raw_zip = _download_remote_zip(source["url"])
+    _notify(
+        progress,
+        "download",
+        f"скачано {max(1, len(raw_zip) // 1024)} КБ",
+        0.15,
+    )
+    _notify(progress, "extract", "распаковка архива…", 0.18)
     files = _extract_source_files(raw_zip, source)
+    _notify(progress, "classify", f"разобрано файлов: {len(files)}", 0.22)
+
+    def scaled(event: dict) -> None:
+        if progress is None:
+            return
+        fraction = event.get("fraction")
+        if isinstance(fraction, (int, float)):
+            event = {**event, "fraction": 0.25 + 0.75 * float(fraction)}
+        progress(event)
+
     result = import_tree(
         files,
         overwrite=overwrite,
         validator=validator,
         origin=source["id"],
+        progress=scaled,
     )
     return {
         "source": source["id"],

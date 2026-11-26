@@ -294,6 +294,24 @@ def test_check_remote_presets_emits_progress_stages(monkeypatch):
     assert fractions[-1] == 1.0
 
 
+def test_sync_emits_import_subtasks(monkeypatch):
+    source = "zapret2-youtube-discord"
+    files = {"presets/chk-stream.txt": b"--name=s1\n"}
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: _repo_zip(files)
+    )
+    events: list[dict] = []
+    presets.sync_remote_presets(source, overwrite=True, progress=events.append)
+
+    stages = [event["stage"] for event in events]
+    assert {"download", "extract", "classify", "import", "done"} <= set(stages)
+    import_events = [event for event in events if event["stage"] == "import"]
+    assert import_events and import_events[-1]["current"] == 1
+    fractions = [event["fraction"] for event in events if event["fraction"] is not None]
+    assert fractions == sorted(fractions)
+    assert fractions[-1] == 1.0
+
+
 def test_import_rejects_asset_path_traversal():
     escaped = presets.DATA_ROOT.parent / "escaped-pwn.lua"
     escaped.unlink(missing_ok=True)

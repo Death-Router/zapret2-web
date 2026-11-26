@@ -88,43 +88,59 @@ def test_password_change_ui_present():
     assert "async function submitPasswordChange(" in script
 
 
-def test_github_preset_sync_ui_present():
+def test_single_network_update_button_opens_modal():
     html = INDEX.read_text(encoding="utf-8")
     script = APP_JS.read_text(encoding="utf-8")
-    assert 'id="preset-source"' in html
-    assert 'id="btn-preset-sync"' in html
-    assert "async function syncPresetSource(" in script
+    assert "Обновление пресетов из сети" in html
+    assert 'id="btn-net-update"' in html
+    assert 'id="net-update-overlay"' in html
+    # Старые элементы панели убраны
+    for legacy in (
+        'id="preset-source"',
+        'id="btn-preset-sync"',
+        'id="btn-preset-import"',
+        'id="preset-file"',
+    ):
+        assert legacy not in html
+    assert "function openNetDialog(" in script
+    assert "async function importNetGithub(" in script
 
 
-def test_overwrite_hint_explains_import_mode():
+def test_network_modal_has_zip_github_and_log():
     html = INDEX.read_text(encoding="utf-8")
     script = APP_JS.read_text(encoding="utf-8")
-    assert 'id="preset-overwrite-hint"' in html
-    assert "function updateOverwriteHint(" in script
-    assert "неизменённые пропускаются" in script
-    assert "существующие пресеты пропускаются" in script
-
-
-def test_check_all_sources_option_and_progress_modal():
-    html = INDEX.read_text(encoding="utf-8")
-    script = APP_JS.read_text(encoding="utf-8")
-    assert '<option value="all" selected>Проверить все источники</option>' in html
     for element in (
-        'id="progress-overlay"',
+        'id="net-zip-import"',
+        'id="net-zip-file"',
+        'id="net-github-import"',
+        'id="net-sources"',
+        'id="net-overwrite"',
+        'id="net-overwrite-hint"',
         'id="progress-bar"',
+        'id="progress-meta"',
         'id="progress-steps"',
         'id="progress-close"',
     ):
         assert element in html
     for function in (
-        "function openProgressDialog(",
+        "function renderNetSources(",
         "function setProgress(",
         "function progressLog(",
-        "async function streamCheckSource(",
-        "async function checkAllPresetSources(",
+        "async function streamPresetTask(",
+        "async function importNetZip(",
+        "async function importNetGithub(",
     ):
         assert function in script
-    assert "/api/presets/check/stream" in script
+    assert "/api/presets/sync/stream" in script
+
+
+def test_overwrite_hint_explains_import_mode():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP_JS.read_text(encoding="utf-8")
+    assert 'id="net-overwrite-hint"' in html
+    assert "function updateNetOverwriteHint(" in script
+    assert "неизменённые пропускаются" in script
+    assert "существующие пресеты пропускаются" in script
 
 
 def test_favicon_exists_and_is_linked():

@@ -947,9 +947,8 @@ async def preset_check(payload: PresetCheckPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/api/presets/check/stream")
-def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
-    """Проверка источника с потоковой отдачей подзадач (NDJSON)."""
+def _stream_preset_task(worker) -> StreamingResponse:
+    """Запустить задачу в фоне и отдавать её подзадачи потоком NDJSON."""
 
     def events():
         channel: queue.Queue[dict | None] = queue.Queue()
@@ -957,22 +956,22 @@ def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
 
         def run() -> None:
             try:
-                outcome["result"] = check_remote_presets(
-                    payload.source, progress=channel.put
-                )
+                outcome["result"] = worker(channel.put)
             except Exception as exc:  # noqa: BLE001
                 outcome["error"] = str(exc) or exc.__class__.__name__
             finally:
                 channel.put(None)
 
-        worker = threading.Thread(target=run, name="preset-check", daemon=True)
-        worker.start()
+        worker_thread = threading.Thread(
+            target=run, name="preset-task", daemon=True
+        )
+        worker_thread.start()
         while True:
             event = channel.get()
             if event is None:
                 break
             yield json.dumps({"type": "progress", **event}, ensure_ascii=False) + "\n"
-        worker.join(timeout=5)
+        worker_thread.join(timeout=5)
         if "error" in outcome:
             yield (
                 json.dumps(
@@ -991,6 +990,27 @@ def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
             )
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
+
+
+@app.post("/api/presets/check/stream")
+def preset_check_stream(payload: PresetCheckPayload) -> StreamingResponse:
+    """Проверка источника с потоковой отдачей подзадач (NDJSON)."""
+    return _stream_preset_task(
+        lambda emit: check_remote_presets(payload.source, progress=emit)
+    )
+
+
+@app.post("/api/presets/sync/stream")
+def preset_sync_stream(payload: PresetSyncPayload) -> StreamingResponse:
+    """Импорт источника с потоковой отдачей подзадач (NDJSON)."""
+    return _stream_preset_task(
+        lambda emit: sync_remote_presets(
+            payload.source,
+            payload.overwrite,
+            _validate_import_preset,
+            progress=emit,
+        )
+    )
 
 
 @app.post("/api/presets/sync")

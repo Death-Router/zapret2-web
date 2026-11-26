@@ -177,6 +177,39 @@ def test_check_stream_endpoint_streams_progress(client, monkeypatch):
     assert events[-1]["data"]["unchanged"] == 1
 
 
+def test_sync_stream_endpoint_streams_progress(client, monkeypatch):
+    def fake(source, overwrite=False, validator=None, progress=None):
+        if progress:
+            progress(
+                {
+                    "stage": "import",
+                    "message": "импорт 1/1",
+                    "fraction": 1.0,
+                    "current": 1,
+                    "total": 1,
+                }
+            )
+        return {
+            "source": source,
+            "imported": [{"name": "x"}],
+            "skipped": [],
+            "errors": [],
+            "assets_used": 0,
+            "assets_copied": 0,
+        }
+
+    monkeypatch.setattr(main, "sync_remote_presets", fake)
+    response = client.post(
+        "/api/presets/sync/stream",
+        json={"source": "zapretgui", "overwrite": False},
+        headers=auth_header(),
+    )
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    assert [event["type"] for event in events] == ["progress", "result"]
+    assert events[-1]["data"]["imported"][0]["name"] == "x"
+
+
 def test_password_change_validates_and_updates_auth(client):
     original = main.AUTH
     try:

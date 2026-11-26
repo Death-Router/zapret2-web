@@ -143,6 +143,25 @@ def test_overwrite_hint_explains_import_mode():
     assert "существующие пресеты пропускаются" in script
 
 
+def test_overlay_layers_keep_confirm_above_network_modal():
+    css = STYLE_CSS.read_text(encoding="utf-8")
+
+    def z_index(selector: str) -> int:
+        match = re.search(
+            rf"{re.escape(selector)}\s*\{{[^}}]*z-index:\s*(\d+)", css
+        )
+        assert match, f"нет z-index для {selector}"
+        return int(match.group(1))
+
+    network = z_index("#net-update-overlay")
+    password = z_index("#password-overlay")
+    confirm = z_index("#dialog-overlay")
+    toasts = z_index(".toasts")
+    assert network < confirm
+    assert password < confirm
+    assert toasts > confirm
+
+
 def test_favicon_exists_and_is_linked():
     assert (STATIC / "favicon.svg").is_file()
     html = INDEX.read_text(encoding="utf-8")

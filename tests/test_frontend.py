@@ -91,7 +91,8 @@ def test_password_change_ui_present():
 def test_single_network_update_button_opens_modal():
     html = INDEX.read_text(encoding="utf-8")
     script = APP_JS.read_text(encoding="utf-8")
-    assert "Обновление пресетов из сети" in html
+    assert ">⟳ Обновление пресетов<" in html
+    assert "Обновление пресетов из сети" not in html
     assert 'id="btn-net-update"' in html
     assert 'id="net-update-overlay"' in html
     # Старые элементы панели убраны
@@ -139,7 +140,7 @@ def test_overwrite_hint_explains_import_mode():
     script = APP_JS.read_text(encoding="utf-8")
     assert 'id="net-overwrite-hint"' in html
     assert "function updateNetOverwriteHint(" in script
-    assert "неизменённые пропускаются" in script
+    assert "старые пропускаются" in script
     assert "существующие пресеты пропускаются" in script
 
 

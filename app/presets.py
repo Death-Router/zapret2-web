@@ -753,6 +753,63 @@ def _unique_name(name: str, used: set[str]) -> str:
     return candidate
 
 
+def _preset_version(text: str) -> dict:
+    """Версия пресета из его шапки: дата изменения и BuiltinVersion."""
+    found: dict[str, str] = {}
+    for line in text.splitlines()[:60]:
+        match = re.match(
+            r"^#\s*(Modified|Created|BuiltinVersion)\s*:\s*(.+?)\s*$",
+            line,
+            re.IGNORECASE,
+        )
+        if not match:
+            continue
+        key = match.group(1).lower()
+        found.setdefault(key, match.group(2).strip())
+    return {
+        "modified": found.get("modified") or found.get("created") or "",
+        "builtin": found.get("builtinversion") or "",
+    }
+
+
+def _parse_version_date(value: str) -> datetime | None:
+    if not value:
+        return None
+    raw = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None)
+
+
+def _parse_version_numbers(value: str) -> tuple[int, ...] | None:
+    parts = re.findall(r"\d+", value or "")
+    if not parts:
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def _version_newer(incoming: dict, stored: dict) -> bool | None:
+    """True — входящая версия новее, False — старее, None — сравнить нельзя."""
+    if not stored:
+        return None
+    incoming_date = _parse_version_date(str(incoming.get("modified") or ""))
+    stored_date = _parse_version_date(str(stored.get("modified") or ""))
+    if incoming_date and stored_date and incoming_date != stored_date:
+        return incoming_date > stored_date
+
+    incoming_numbers = _parse_version_numbers(str(incoming.get("builtin") or ""))
+    stored_numbers = _parse_version_numbers(str(stored.get("builtin") or ""))
+    if (
+        incoming_numbers
+        and stored_numbers
+        and incoming_numbers != stored_numbers
+    ):
+        return incoming_numbers > stored_numbers
+    return None
+
+
 def _import_one(
     name: str,
     text: str,
@@ -836,6 +893,19 @@ def _import_one(
         except OSError:
             unchanged = False
 
+    meta_before = _read_meta(name)
+    digest = _sha256(text.encode("utf-8"))
+    incoming_version = _preset_version(text)
+    versions = dict(meta_before.get("source_versions") or {})
+    stored_version = versions.get(origin) if origin else None
+
+    if not unchanged and stored_version:
+        newer = _version_newer(incoming_version, stored_version)
+        if newer is False:
+            raise PresetError(
+                "версия источника старее установленной — обновление пропущено"
+            )
+
     if not unchanged:
         newly_created: list[Path] = []
         try:
@@ -856,10 +926,10 @@ def _import_one(
                     pass
             raise
 
-        digest = _sha256(text.encode("utf-8"))
-        hashes = dict(_read_meta(name).get("source_hashes") or {})
+        hashes = dict(meta_before.get("source_hashes") or {})
         if origin:
             hashes[origin] = digest
+            versions[origin] = {**incoming_version, "hash": digest}
         _atomic_write_text(path, rewritten)
         _write_meta(
             name,
@@ -868,6 +938,7 @@ def _import_one(
                 "source": source,
                 "origin": origin or None,
                 "source_hashes": hashes,
+                "source_versions": versions,
                 "imported_at": _now(),
                 "assets_used": sorted(used),
                 "assets_written": sorted(written),
@@ -876,22 +947,28 @@ def _import_one(
             },
         )
     else:
-        # Пресет не изменился, но хеш этого источника мог отсутствовать.
-        meta = _read_meta(name)
+        # Пресет не изменился: обновляем сведения об источнике, если их не было.
         if origin:
-            hashes = dict(meta.get("source_hashes") or {})
+            hashes = dict(meta_before.get("source_hashes") or {})
+            changed_meta = False
             if not hashes.get(origin):
-                hashes[origin] = _sha256(text.encode("utf-8"))
-                meta.update(
+                hashes[origin] = digest
+                changed_meta = True
+            if versions.get(origin) != {**incoming_version, "hash": digest}:
+                versions[origin] = {**incoming_version, "hash": digest}
+                changed_meta = True
+            if changed_meta:
+                meta_before.update(
                     {
                         "name": name,
                         "source": source,
                         "source_hashes": hashes,
-                        "imported_at": meta.get("imported_at") or _now(),
+                        "source_versions": versions,
+                        "imported_at": meta_before.get("imported_at") or _now(),
                         "strategies": _count_strategies(rewritten),
                     }
                 )
-                _write_meta(name, meta)
+                _write_meta(name, meta_before)
     return {
         "name": name,
         "assets_used": sorted(used),
@@ -953,7 +1030,7 @@ def import_tree(
             imported.append(result)
         except PresetError as exc:
             message = str(exc)
-            if "уже существует" in message:
+            if "уже существует" in message or "старее" in message:
                 skipped.append({"preset": base, "reason": message})
             else:
                 errors.append({"preset": base, "error": message})
@@ -961,8 +1038,13 @@ def import_tree(
     _notify(
         progress,
         "done",
-        f"импортировано {len(imported)}, пропущено {len(skipped)}, "
-        f"ошибок {len(errors)}",
+        f"импортировано {len(imported)}, пропущено {len(skipped)}"
+        + (
+            f" (старее {sum(1 for item in skipped if 'старее' in item.get('reason', ''))})"
+            if any("старее" in item.get("reason", "") for item in skipped)
+            else ""
+        )
+        + f", ошибок {len(errors)}",
         1.0,
         total,
         total,
@@ -1216,7 +1298,7 @@ def check_remote_presets(
     _notify(progress, "classify", f"разобрано файлов: {len(files)}", 0.46)
     presets, assets = _classify_files(files)
 
-    new = changed = unchanged = unknown = errors = 0
+    new = changed = unchanged = unknown = older = errors = 0
     names: set[str] = set()
     total = len(presets)
     step = max(1, total // 10)
@@ -1248,12 +1330,18 @@ def check_remote_presets(
         digest = _sha256(text.encode("utf-8"))
         meta = _read_meta(name)
         hashes = dict(meta.get("source_hashes") or {})
+        versions = dict(meta.get("source_versions") or {})
         expected = str(hashes.get(source["id"]) or "")
         if expected:
             if expected == digest:
                 unchanged += 1
             else:
-                changed += 1
+                incoming_version = _preset_version(text)
+                stored_version = versions.get(source["id"]) or {}
+                if _version_newer(incoming_version, stored_version) is False:
+                    older += 1
+                else:
+                    changed += 1
             continue
 
         candidate = _rewrite_against_existing(text, assets)
@@ -1267,11 +1355,13 @@ def check_remote_presets(
         if same_as_source:
             # Хеш этого источника отсутствовал: кэшируем его, не меняя пресет.
             hashes[source["id"]] = digest
+            versions[source["id"]] = {**_preset_version(text), "hash": digest}
             meta.update(
                 {
                     "name": name,
                     "source": rel,
                     "source_hashes": hashes,
+                    "source_versions": versions,
                     "imported_at": meta.get("imported_at") or _now(),
                 }
             )
@@ -1284,6 +1374,7 @@ def check_remote_presets(
         progress,
         "done",
         f"готово: новых {new}, изменённых {changed}, без изменений {unchanged}"
+        + (f", старее {older}" if older else "")
         + (f", без хеша {unknown}" if unknown else "")
         + (f", ошибок {errors}" if errors else ""),
         1.0,
@@ -1300,6 +1391,7 @@ def check_remote_presets(
         "changed": changed,
         "unchanged": unchanged,
         "unknown": unknown,
+        "older": older,
         "errors": errors,
     }
 

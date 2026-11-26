@@ -312,6 +312,69 @@ def test_sync_emits_import_subtasks(monkeypatch):
     assert fractions[-1] == 1.0
 
 
+def test_preset_version_parsing_and_comparison():
+    version = presets._preset_version(
+        "# Preset: x\n# Created: 2026-01-01T00:00:00\n"
+        "# Modified: 2026-02-01T10:20:30\n# BuiltinVersion: 2.4\n"
+    )
+    assert version == {"modified": "2026-02-01T10:20:30", "builtin": "2.4"}
+    assert presets._preset_version("# BuiltinVersion: 1.9\n")["modified"] == ""
+
+    newer = {"modified": "2026-03-01T00:00:00", "builtin": ""}
+    older = {"modified": "2026-02-01T00:00:00", "builtin": ""}
+    assert presets._version_newer(newer, older) is True
+    assert presets._version_newer(older, newer) is False
+
+    assert presets._version_newer(
+        {"modified": "", "builtin": "2.10"}, {"modified": "", "builtin": "2.9"}
+    ) is True
+    assert presets._version_newer(
+        {"modified": "", "builtin": "2.9"}, {"modified": "", "builtin": "2.10"}
+    ) is False
+    assert presets._version_newer(
+        {"modified": "", "builtin": "1.0"}, {"modified": "", "builtin": ""}
+    ) is None
+
+
+def test_overwrite_updates_newer_and_skips_older_version(monkeypatch):
+    source = "zapret2-youtube-discord"
+    archives = {
+        "v1": _repo_zip(
+            {"presets/chk-ver.txt": b"# BuiltinVersion: 1.0\n--name=v1\n"}
+        ),
+        "v2": _repo_zip(
+            {"presets/chk-ver.txt": b"# BuiltinVersion: 2.0\n--name=v2\n"}
+        ),
+    }
+
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: archives["v1"]
+    )
+    presets.sync_remote_presets(source, overwrite=True)
+    assert "--name=v1" in presets.preset_path("chk-ver").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: archives["v2"]
+    )
+    updated = presets.sync_remote_presets(source, overwrite=True)
+    assert updated["imported"] and not updated["skipped"]
+    assert "--name=v2" in presets.preset_path("chk-ver").read_text(encoding="utf-8")
+
+    # Откат на старую версию не должен перезаписывать установленную.
+    monkeypatch.setattr(
+        presets, "_download_remote_zip", lambda url, timeout=45.0: archives["v1"]
+    )
+    rolled_back = presets.sync_remote_presets(source, overwrite=True)
+    assert rolled_back["imported"] == []
+    assert rolled_back["skipped"]
+    assert "старее" in rolled_back["skipped"][0]["reason"]
+    assert "--name=v2" in presets.preset_path("chk-ver").read_text(encoding="utf-8")
+
+    check = presets.check_remote_presets(source)
+    assert check["older"] == 1
+    assert check["changed"] == 0
+
+
 def test_import_rejects_asset_path_traversal():
     escaped = presets.DATA_ROOT.parent / "escaped-pwn.lua"
     escaped.unlink(missing_ok=True)

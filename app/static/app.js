@@ -182,6 +182,7 @@
   let lastState = null;
   let logsTimer = null;
   let logsLoading = false;
+  let logsPending = false;
   let configLoaded = false;
   let loadedContent = "";
   let versionData = {};
@@ -444,19 +445,30 @@
   // --- логи ------------------------------------------------------------
 
   async function loadLogs() {
-    if (logsLoading) return;
+    if (logsLoading) {
+      logsPending = true;
+      return;
+    }
     logsLoading = true;
     $("log-status").textContent = "обновление…";
     try {
       const data = await api("/api/logs?lines=" + encodeURIComponent($("log-lines").value));
-      $("service-log").textContent = data.lines.length ? data.lines.join("\n") : "(пусто)";
-      $("service-log").scrollTop = $("service-log").scrollHeight;
+      const box = $("service-log");
+      // Держим позицию чтения: автопрокрутка только если пользователь внизу.
+      const nearBottom =
+        box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+      box.textContent = data.lines.length ? data.lines.join("\n") : "(пусто)";
+      if (nearBottom) box.scrollTop = box.scrollHeight;
       $("log-status").textContent =
         "обновлено " + new Date().toLocaleTimeString("ru-RU");
     } catch (error) {
       $("log-status").textContent = "ошибка: " + error.message;
     } finally {
       logsLoading = false;
+      if (logsPending) {
+        logsPending = false;
+        loadLogs();
+      }
     }
   }
 
@@ -3157,9 +3169,7 @@
 
   function backupSection(title) {
     const heading = document.createElement("div");
-    heading.className = "hint";
-    heading.style.cssText =
-      "font-weight:600;color:var(--text);margin:14px 0 6px;";
+    heading.className = "hint backup-section-title";
     heading.textContent = title;
     return heading;
   }
@@ -3576,6 +3586,11 @@
         : "";
       if (data.user && $("password-user")) {
         $("password-user").textContent = data.user;
+      }
+      const canChangePassword = data.auth_enabled !== false;
+      for (const id of ["btn-header-password", "btn-open-password"]) {
+        const button = $(id);
+        if (button) button.hidden = !canChangePassword;
       }
     } catch (error) {
       $("zapret-version").textContent = "недоступно";

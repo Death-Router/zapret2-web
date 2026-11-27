@@ -40,6 +40,8 @@ TRASH_DIR = MANAGED_DIR / "trash"
 MAX_PRESET_BYTES = 2_000_000
 MAX_ZIP_BYTES = 100 * 1024 * 1024
 MAX_ZIP_FILES = 10_000
+MAX_PRESET_NAME_LEN = 120
+RESERVED_NAMES = frozenset({"sources"})
 KINDS = ("lua", "bin", "lists")
 
 _PORT_RE = re.compile(
@@ -54,7 +56,7 @@ _LIST_OPT_RE = re.compile(
     r"(--(?:hostlist|hostlist-exclude|hostlist-auto|ipset|ipset-exclude))="
     r'(?:"([^"]+)"|([^\s"]+))'
 )
-_NAME_RE = re.compile(r"^[^\x00/\\]{1,120}$")
+_NAME_RE = re.compile(rf"^[^\x00/\\]{{1,{MAX_PRESET_NAME_LEN}}}$")
 _SET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 
 LOCAL_SET = "local"
@@ -104,6 +106,10 @@ def _safe_name(name: str) -> str:
     value = (name or "").strip()
     if not value or not _NAME_RE.match(value) or value in (".", ".."):
         raise PresetError(f"Некорректное имя пресета: {name!r}")
+    if value.lower() in RESERVED_NAMES:
+        raise PresetError(
+            f"Имя «{value}» зарезервировано API; выберите другое"
+        )
     return value
 
 
@@ -146,6 +152,18 @@ def preset_path(name: str, set_id: str | None = None) -> Path:
             raise PresetError("Путь пресета выходит за пределы набора")
     except (OSError, RuntimeError) as exc:
         raise PresetError(f"Не удалось проверить путь пресета: {exc}") from exc
+    if not path.exists():
+        # На Linux «Foo.TXT» и «foo.txt» — разные файлы; ищем без учёта регистра.
+        try:
+            matches = [
+                item
+                for item in directory.iterdir()
+                if item.is_file() and item.name.lower() == path.name.lower()
+            ]
+        except OSError:
+            matches = []
+        if len(matches) == 1:
+            return matches[0]
     return path
 
 
@@ -1018,11 +1036,16 @@ def _find_asset(
 
 def _unique_name(name: str, used: set[str]) -> str:
     candidate = name
+    if candidate not in used:
+        return candidate
     counter = 2
-    while candidate in used:
-        candidate = f"{name}-{counter}"
+    while True:
+        suffix = f"-{counter}"
+        base = name[: max(1, MAX_PRESET_NAME_LEN - len(suffix))]
+        candidate = f"{base}{suffix}"
+        if candidate not in used:
+            return candidate
         counter += 1
-    return candidate
 
 
 def _preset_version(text: str) -> dict:

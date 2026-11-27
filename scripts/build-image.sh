@@ -95,7 +95,7 @@ detect_bind_ip() {
         ip="$(ip -4 -o addr show scope global 2>/dev/null \
             | awk '$4 ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {
                 sub(/\/.*/, "", $4); print $4; exit
-            }')"
+            }' || true)"
     fi
     printf '%s' "${ip:-192.168.10.1}"
 }
@@ -248,8 +248,13 @@ fi
 command -v tar >/dev/null 2>&1 || die "Не найден tar."
 command -v sha256sum >/dev/null 2>&1 || die "Не найден sha256sum."
 
-mkdir -p "$OUTPUT"
-OUTPUT="$(cd "$OUTPUT" && pwd)"
+# Абсолютный путь без создания каталога: каталог появится только после подтверждения.
+if command -v realpath >/dev/null 2>&1; then
+    OUTPUT="$(realpath -m -- "$OUTPUT")"
+else
+    mkdir -p "$OUTPUT"
+    OUTPUT="$(cd "$OUTPUT" && pwd)"
+fi
 
 APP_VERSION="$(sed -n 's/.*FastAPI(.*version="\([^"]*\)".*/\1/p' "$ROOT/app/main.py" | head -1)"
 [[ -n "$APP_VERSION" ]] || APP_VERSION="dev"
@@ -286,11 +291,13 @@ printf '\n'
 
 if [[ $ASSUME_YES -eq 0 && $INTERACTIVE -eq 1 ]]; then
     read -rp "Собрать образ и архив? [Y/n] " answer
-    if [[ -n "$answer" && ! "$answer" =~ ^([Yy]|[Дд]|yes|YES)$ ]]; then
+    if [[ -n "$answer" && ! "$answer" =~ ^([Yy]([Ee][Ss])?|[Дд]([Аа])?)$ ]]; then
         log "отменено"
         exit 0
     fi
 fi
+
+mkdir -p "$OUTPUT"
 
 # --- build --------------------------------------------------------------
 

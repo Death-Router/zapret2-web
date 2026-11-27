@@ -34,9 +34,10 @@ USER_AGENT = "zapret2-web/0.9.0"
 _TAG_RE = re.compile(r"^v?\d+(?:\.\d+){0,3}$")
 _SHA_RE = re.compile(r"^([0-9a-fA-F]{64})\s+[*]?(.+?)\s*$")
 _DIGEST_RE = re.compile(r"^sha256:([0-9a-fA-F]{64})$")
-_VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+")
+_VERSION_RE = re.compile(r"v?\d+(?:\.\d+)*")
 
 _MAX_DOWNLOAD = 64 * 1024 * 1024
+_MAX_JSON = 2 * 1024 * 1024
 _MAX_EXTRACT = 256 * 1024 * 1024
 _MAX_MEMBERS = 6000
 _KEEP_UPDATE_BACKUPS = 5
@@ -130,7 +131,10 @@ def _version_tuple(text: str) -> tuple[int, ...]:
     match = re.search(r"v?(\d+(?:\.\d+)*)", text or "")
     if not match:
         return ()
-    return tuple(int(part) for part in match.group(1).split("."))
+    parts = [int(part) for part in match.group(1).split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
 
 
 def _safe_version(text: str) -> str:
@@ -148,9 +152,11 @@ def _request_json(url: str, timeout: float) -> dict:
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
+            raw = response.read(_MAX_JSON + 1)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise UpdateError(f"Не удалось получить данные GitHub: {exc}") from exc
+    if len(raw) > _MAX_JSON:
+        raise UpdateError("Ответ GitHub слишком большой")
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -224,10 +230,15 @@ def _download(
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             length = response.headers.get("Content-Length")
-            if length and int(length) > _MAX_DOWNLOAD:
-                raise UpdateError(
-                    f"Файл слишком большой: {int(length)} байт"
-                )
+            if length:
+                try:
+                    expected_length = int(length)
+                except ValueError:
+                    expected_length = 0
+                if expected_length > _MAX_DOWNLOAD:
+                    raise UpdateError(
+                        f"Файл слишком большой: {expected_length} байт"
+                    )
             with open(part, "wb") as handle:
                 while chunk := response.read(256 * 1024):
                     total += len(chunk)
@@ -237,6 +248,9 @@ def _download(
                     handle.write(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
+    except UpdateError:
+        part.unlink(missing_ok=True)
+        raise
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         part.unlink(missing_ok=True)
         raise UpdateError(f"Не удалось скачать {dest.name}: {exc}") from exc
@@ -916,7 +930,11 @@ class Updater:
             if backup.is_file():
                 copy_file(backup)
 
-        for pattern in ("zapret-hosts-user*.txt", "zapret-hosts-auto.txt"):
+        for pattern in (
+            "zapret-hosts-user*.txt",
+            "zapret-hosts-auto.txt",
+            "zapret-ip-user*.txt",
+        ):
             for item in sorted((old / "ipset").glob(pattern)):
                 if item.is_file():
                     copy_file(item)
@@ -1025,7 +1043,12 @@ class Updater:
     ) -> list[tuple[str, Path, Path]]:
         if not targets:
             return []
-        directory = self.backup_root / f"units-{_now()}"
+        stamp = _now()
+        directory = self.backup_root / f"units-{stamp}"
+        counter = 1
+        while directory.exists():
+            directory = self.backup_root / f"units-{stamp}-{counter}"
+            counter += 1
         directory.mkdir(parents=True, exist_ok=True)
         backups: list[tuple[str, Path, Path]] = []
         for _source, destination in targets:
@@ -1138,7 +1161,10 @@ class Updater:
         while time.monotonic() < deadline:
             last = self.control.status()
             if last.get("state") in wanted:
-                if wanted != {"active"} or last.get("sub_state") == "running":
+                if wanted != {"active"} or last.get("sub_state") in (
+                    "running",
+                    "exited",
+                ):
                     return
             time.sleep(0.5)
         raise UpdateError(

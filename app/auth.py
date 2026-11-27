@@ -39,7 +39,9 @@ def auth_state_path(data_root: Path) -> Path:
     return data_root / "managed" / "auth.json"
 
 
-def read_persisted_password(data_root: Path) -> str | None:
+def read_persisted_password(
+    data_root: Path, user: str | None = None
+) -> str | None:
     path = auth_state_path(data_root)
     if not path.is_file():
         return None
@@ -47,7 +49,14 @@ def read_persisted_password(data_root: Path) -> str | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise AuthConfigError(f"Не удалось прочитать {path}: {exc}") from exc
-    password = data.get("password") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    stored_user = data.get("user")
+    if user is not None and isinstance(stored_user, str) and stored_user.strip():
+        if stored_user.strip() != user:
+            # Пароль принадлежит другому логину — не применяем его.
+            return None
+    password = data.get("password")
     if isinstance(password, str) and password:
         return password
     return None
@@ -123,7 +132,7 @@ def load_auth_settings(
         Path(data_root_raw) if data_root_raw else default_data_root
     )
     if data_root is not None:
-        persisted = read_persisted_password(data_root)
+        persisted = read_persisted_password(data_root, user)
         if persisted:
             return AuthSettings(user=user, password=persisted)
     password = _read_password(env)

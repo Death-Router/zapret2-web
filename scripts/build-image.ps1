@@ -489,6 +489,7 @@ zapret2-web: PROD-установка на роутер
 можно удалить.
 "@
 $readmePath = Join-Path $OutputDir "README.txt"
+$readmeText = $readmeText -replace "`r`n", "`n"
 [System.IO.File]::WriteAllText($readmePath, $readmeText, $utf8NoBom)
 
 $installerPath = Join-Path $OutputDir "install-router.sh"

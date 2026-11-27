@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -92,6 +93,7 @@ class ServiceControl:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.mode = settings.resolve_mode()
+        self._mock_lock = threading.Lock()
         self._mock_state = {
             "state": "inactive",
             "sub_state": "dead",
@@ -157,7 +159,9 @@ class ServiceControl:
 
     def status(self) -> dict:
         if self.mode == "mock":
-            return self._payload(dict(self._mock_state))
+            with self._mock_lock:
+                snapshot = dict(self._mock_state)
+            return self._payload(snapshot)
 
         proc = self._run(
             [
@@ -291,12 +295,13 @@ class ServiceControl:
 
     def _mock_action(self, action: str) -> None:
         now = datetime.now().strftime("%a %Y-%m-%d %H:%M:%S")
-        if action == "stop":
-            self._mock_state.update(
-                state="inactive", sub_state="dead", active_since=None
-            )
-        else:
-            self._mock_state.update(
-                state="active", sub_state="running", active_since=now
-            )
+        with self._mock_lock:
+            if action == "stop":
+                self._mock_state.update(
+                    state="inactive", sub_state="dead", active_since=None
+                )
+            else:
+                self._mock_state.update(
+                    state="active", sub_state="running", active_since=now
+                )
         time.sleep(0.15)

@@ -324,7 +324,8 @@ validate_config() {
         command -v sha256sum >/dev/null 2>&1 \
             || die "Для проверки IMAGE_SHA256 нужен sha256sum"
         actual="$(sha256sum "$IMAGE_TAR" | awk '{print $1}')"
-        [[ "$actual" == "${CFG[IMAGE_SHA256]}" ]] \
+        expected="${CFG[IMAGE_SHA256],,}"
+        [[ "${actual,,}" == "$expected" ]] \
             || die "SHA256 образа не совпал: ожидался ${CFG[IMAGE_SHA256]}, получен $actual"
         log "SHA256 образа: ok"
     fi

@@ -21,12 +21,21 @@ def test_static_files_are_separate():
 
 def test_index_references_external_assets():
     html = INDEX.read_text(encoding="utf-8")
-    assert '<link rel="stylesheet" href="/static/style.css" />' in html
-    assert '<script src="/static/app.js"></script>' in html
+    assert '<link rel="stylesheet" href="/static/style.css?v={{APP_VERSION}}" />' in html
+    assert '<script src="/static/app.js?v={{APP_VERSION}}"></script>' in html
     assert "<style>" not in html
     # внутри <script> не должно быть тела (только src)
     for script in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S):
         assert script.strip() == ""
+
+
+def test_index_version_placeholder_is_replaced():
+    from app import main
+
+    html = main.index().body.decode("utf-8")
+    assert "{{APP_VERSION}}" not in html
+    assert f"/static/app.js?v={main.app.version}" in html
+    assert f"/static/style.css?v={main.app.version}" in html
 
 
 def test_app_js_is_valid_javascript():

@@ -24,7 +24,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -261,7 +261,7 @@ async def lifespan(_: FastAPI):
     await run_in_threadpool(updater.wait_for_shutdown)
 
 
-app = FastAPI(title="zapret2 web control", version="0.9.0", lifespan=lifespan)
+app = FastAPI(title="zapret2 web control", version="0.9.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount(
     "/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static"
 )
@@ -375,8 +375,17 @@ async def security_headers(request: Request, call_next):
 
 
 @app.get("/", include_in_schema=False)
-def index() -> FileResponse:
-    return FileResponse(INDEX_FILE, media_type="text/html; charset=utf-8")
+def index() -> Response:
+    try:
+        html = INDEX_FILE.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    html = html.replace("{{APP_VERSION}}", app.version)
+    return Response(
+        html,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/health")

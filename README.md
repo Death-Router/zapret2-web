@@ -622,3 +622,9 @@ uvicorn app.main:app --reload --port 8080
 **Кнопки не работают, статус «неизвестно»** — проверьте `sudo docker compose logs -f` и ответ `curl -u ... /api/status`: в поле `error` возвращается сообщение `systemctl`.
 
 **После установки Docker пропал интернет или сломалась маршрутизация** — сравните `nft list ruleset` с сохранённым слепком: Docker добавляет свои цепочки в `ip filter`/`ip nat`. Для отката выполните `sudo nft -f /root/nft-before-docker.ruleset`.
+
+## Лицензия
+
+Проект распространяется по лицензии **MIT** — см. [LICENSE](LICENSE).
+Программа предоставляется «как есть», без каких-либо гарантий.
+

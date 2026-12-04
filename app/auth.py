@@ -99,16 +99,19 @@ def save_persisted_password(
 
 
 def _sync_host_env(env_path: Path, password: str) -> None:
-    """Обновить WEB_PASSWORD в /host/opt/zapret2-web/.env, если он доступен и пароль без кавычек."""
+    """Синхронизировать пароль с .env и secrets/web_password (если он используется)."""
     if "'" in password or not env_path.is_file():
         return
+    secret_path = env_path.parent / "secrets" / "web_password"
+    use_secret = secret_path.is_file() or secret_path.parent.is_dir()
     try:
         lines = env_path.read_text(encoding="utf-8").splitlines()
         updated: list[str] = []
         found = False
+        value = "''" if use_secret else f"'{password}'"
         for line in lines:
             if line.startswith("WEB_PASSWORD="):
-                updated.append(f"WEB_PASSWORD='{password}'")
+                updated.append(f"WEB_PASSWORD={value}")
                 found = True
             else:
                 updated.append(line)
@@ -116,6 +119,8 @@ def _sync_host_env(env_path: Path, password: str) -> None:
             atomic_write_bytes(
                 env_path, ("\n".join(updated) + "\n").encode("utf-8"), mode=0o600
             )
+        if use_secret:
+            atomic_write_bytes(secret_path, password.encode("utf-8"), mode=0o600)
     except OSError:
         pass
 

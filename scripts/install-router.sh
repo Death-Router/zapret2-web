@@ -19,7 +19,7 @@ declare -A CFG=()
 ENV_KEYS=(
     APP_VERSION TARGET_PLATFORM IMAGE_NAME IMAGE_ARCHIVE IMAGE_SHA256
     CONTAINER_NAME COMPOSE_PROJECT_NAME INSTALL_DIR
-    WEB_BIND WEB_PORT WEB_USER WEB_PASSWORD
+    WEB_BIND WEB_PORT WEB_USER WEB_PASSWORD WEB_PASSWORD_FILE WEB_AUTH_DISABLED
     ZAPRET_SERVICE CONTROL_MODE CONTROL_TIMEOUT
     ZAPRET_CONFIG_PATH ZAPRET_BIN ZAPRET_DATA_ROOT
     ZAPRET_INSTALL_DIR ZAPRET_BACKUP_ROOT ZAPRET_UPDATE_TIMEOUT
@@ -380,6 +380,8 @@ services:
       CONTROL_TIMEOUT: "${CONTROL_TIMEOUT}"
       WEB_USER: "${WEB_USER}"
       WEB_PASSWORD: "${WEB_PASSWORD}"
+      WEB_PASSWORD_FILE: "${WEB_PASSWORD_FILE}"
+      WEB_AUTH_DISABLED: "${WEB_AUTH_DISABLED}"
       ZAPRET_CONFIG_PATH: "${ZAPRET_CONFIG_PATH}"
       ZAPRET_BIN: "${ZAPRET_BIN}"
       ZAPRET_DATA_ROOT: "${ZAPRET_DATA_ROOT}"
@@ -390,6 +392,7 @@ services:
       - /:/host:rslave
       - ${ZAPRET_DATA_ROOT}:${ZAPRET_DATA_ROOT}
       - /etc/localtime:/etc/localtime:ro
+      - "${INSTALL_DIR}/secrets:/run/secrets:ro"
     stop_grace_period: 30s
     logging:
       driver: json-file
@@ -490,8 +493,20 @@ write_files() {
     local dir="${CFG[INSTALL_DIR]}"
     local tmp_env="$dir/.env.new.$$"
     local tmp_compose="$dir/docker-compose.yml.new.$$"
+    local secrets_dir="$dir/secrets"
 
     mkdir -p "$dir"
+
+    # Пароль не хранится в .env и не виден в docker inspect:
+    # он пишется в secrets/web_password (600) и читается контейнером из /run/secrets.
+    if [[ -n "${CFG[WEB_PASSWORD]:-}" ]]; then
+        install -d -m 700 "$secrets_dir"
+        ( umask 077 && printf '%s' "${CFG[WEB_PASSWORD]}" > "$secrets_dir/web_password" )
+        chmod 600 "$secrets_dir/web_password"
+        CFG[WEB_PASSWORD]=""
+        CFG[WEB_PASSWORD_FILE]="/run/secrets/web_password"
+    fi
+
     ( umask 077 && render_env > "$tmp_env" )
     chmod 600 "$tmp_env"
     render_compose > "$tmp_compose"

@@ -140,3 +140,34 @@ def test_persisted_password_takes_precedence_over_env(tmp_path):
         {"ZAPRET_DATA_ROOT": str(tmp_path), "WEB_PASSWORD": "old-env-password"}
     )
     assert settings.password == "new!pass#9"
+
+
+def test_sync_host_env_writes_secret_and_blanks_env(tmp_path):
+    from app.auth import _sync_host_env
+
+    install = tmp_path / "install"
+    (install / "secrets").mkdir(parents=True)
+    env = install / ".env"
+    env.write_text("WEB_USER='admin'\nWEB_PASSWORD='old'\n", encoding="utf-8")
+
+    _sync_host_env(env, "newpass1")
+
+    assert "WEB_PASSWORD=''" in env.read_text(encoding="utf-8")
+    secret = install / "secrets" / "web_password"
+    assert secret.read_text(encoding="utf-8") == "newpass1"
+    if os.name == "posix":
+        assert oct(secret.stat().st_mode & 0o777) == "0o600"
+
+
+def test_sync_host_env_without_secrets_dir_keeps_password_in_env(tmp_path):
+    from app.auth import _sync_host_env
+
+    install = tmp_path / "install"
+    install.mkdir()
+    env = install / ".env"
+    env.write_text("WEB_USER='admin'\nWEB_PASSWORD='old'\n", encoding="utf-8")
+
+    _sync_host_env(env, "newpass1")
+
+    assert "WEB_PASSWORD='newpass1'" in env.read_text(encoding="utf-8")
+    assert not (install / "secrets").exists()

@@ -29,7 +29,7 @@ from app.validator import DryRunError
 
 GITHUB_API = "https://api.github.com/repos/bol-van/zapret2/releases/latest"
 GITHUB_DOWNLOAD = "https://github.com/bol-van/zapret2/releases/download"
-USER_AGENT = "zapret2-web/0.9.1"
+USER_AGENT = "zapret2-web/0.9.2"
 
 _TAG_RE = re.compile(r"^v?\d+(?:\.\d+){0,3}$")
 _SHA_RE = re.compile(r"^([0-9a-fA-F]{64})\s+[*]?(.+?)\s*$")

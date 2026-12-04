@@ -29,6 +29,16 @@ def test_installer_declares_locals_in_validate_config():
     assert "local key value zapret_dir host_config actual" in body
 
 
+def test_installer_stores_password_in_secret_file():
+    text = (ROOT / "scripts" / "install-router.sh").read_text(encoding="utf-8")
+    assert "secrets/web_password" in text or 'secrets_dir/web_password' in text
+    assert 'install -d -m 700 "$secrets_dir"' in text
+    assert 'CFG[WEB_PASSWORD_FILE]="/run/secrets/web_password"' in text
+    assert 'WEB_PASSWORD_FILE: "${WEB_PASSWORD_FILE}"' in text
+    assert 'WEB_AUTH_DISABLED: "${WEB_AUTH_DISABLED}"' in text
+    assert '"${INSTALL_DIR}/secrets:/run/secrets:ro"' in text
+
+
 @pytest.mark.parametrize("name", ["build-image.sh", "install-router.sh"])
 def test_gen_password_avoids_sigpipe_pattern(name):
     text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
